@@ -1,0 +1,33 @@
+{
+  "name": "interview-help-2.0-desktop",
+  "productName": "Interview Help 2.0",
+  "desktopName": "interview-help-2.0-desktop.desktop",
+  "version": "1.15.3",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "description": "Interview Help 2.0 as a desktop app",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc && node scripts/copy-assets.mjs",
+    "typecheck": "tsc --noEmit",
+    "prepare-server": "node scripts/prepare-server.mjs",
+    "package:linux": "yarn build && electron-builder --linux --x64",
+    "package:windows": "yarn build && electron-builder --win --x64"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "electron": "45.6.1",
+    "electron-builder": "^26",
+    "typescript": "^5"
+  },
+  "dependenciesMeta": {
+    "electron": {
+      "built": true
+    }
+  },
+  "packageManager": "yarn@4.18.1",
+  "author": {
+    "name": "Interview Help 2.0"
+  },
+  "homepage": "https://github.com/kawakaze430/interview-help-2.0"
+}

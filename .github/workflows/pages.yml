@@ -1,0 +1,43 @@
+name: Pages
+
+# Publishes the website in site/ to GitHub Pages when it, or the
+# screenshots, icons and fonts it takes from the app, change on main, and
+# once a day so the Docker image's download count on it keeps up (build.sh
+# reads it from the package page). Settings → Pages → Source must be
+# "GitHub Actions".
+
+on:
+  workflow_dispatch:
+
+env:
+  NODE_OPTIONS: --max-old-space-size=6144
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Publish the website
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build
+        run: site/build.sh _site
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+      - id: deployment
+        uses: actions/deploy-pages@v5

@@ -1,0 +1,18 @@
+services:
+  app:
+    build: .
+    image: interview-help-2.0:local
+    pull_policy: build
+    restart: unless-stopped
+    env_file: ${DOSSIER_ENV_FILE:-.env}
+    environment:
+      DATABASE_URL: file:/data/interview-help.db
+      DOSSIER_TELEMETRY: ${DOSSIER_TELEMETRY:-off}
+    ports:
+      - "127.0.0.1:${DOSSIER_PORT:-8080}:3000"
+    volumes:
+      - data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+volumes:
+  data:

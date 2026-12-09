@@ -1,0 +1,36 @@
+name: Standalone verification
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  standalone:
+    runs-on: ubuntu-latest
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      NEXT_TELEMETRY_DISABLED: "1"
+      DOSSIER_TELEMETRY: "off"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+      - name: Verify the standalone snapshot
+        run: node scripts/verify-standalone.mjs
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: corepack enable
+      - run: yarn install --frozen-lockfile
+      - run: yarn generate
+      - run: yarn typecheck
+      - run: yarn test
+        env:
+          DATABASE_URL: file:${{ runner.temp }}/interview-help-ci.db
+      - run: docker compose config --quiet

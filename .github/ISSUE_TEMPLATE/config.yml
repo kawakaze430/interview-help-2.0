@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Help installing Interview Help 2.0
+    url: https://github.com/kawakaze430/interview-help-2.0/wiki
+    about: Step-by-step guides for Docker, Docker Compose, Node.js, an Ubuntu server, CapRover, Coolify and Dokploy.
+  - name: Troubleshooting
+    url: https://github.com/kawakaze430/interview-help-2.0/wiki/Troubleshooting
+    about: What to do about the problems people run into most.
+  - name: Report a security problem
+    url: https://github.com/kawakaze430/interview-help-2.0/security/advisories/new
+    about: Report it privately, never in a public issue. SECURITY.md says how.
