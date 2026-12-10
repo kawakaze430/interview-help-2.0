@@ -19,6 +19,8 @@ export const USAGE_TASKS = [
   { task: "refine-chat", label: "Refining in chat", hint: "Changes you ask for in an application's chat" },
   { task: "answer-question", label: "Answering questions", hint: "Questions you ask about an application (Ask)" },
   { task: "prepare-interview", label: "Getting ready", hint: "The checklist Prepare writes for an interview" },
+  { task: "mock-interview-question", label: "Mock interview questions", hint: "Questions and follow-ups during interview practice" },
+  { task: "evaluate-interview", label: "Mock interview scorecards", hint: "Feedback on your practice answers" },
   { task: "write-message", label: "Drafting messages", hint: "Follow-ups, and answers to an offer" },
   { task: "classify-reply", label: "Reading replies", hint: "Employers' mail from Gmail, read in the background" },
   { task: "draft-reply", label: "Drafting answers", hint: "Your answers to employers' replies" },

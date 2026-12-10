@@ -3,7 +3,7 @@
 import { useOptimistic, useState, useTransition } from "react";
 
 import { toast, toastResult } from "@/components/toast";
-import { Button } from "@/components/ui/button";
+import { Button, buttonClassName } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -84,6 +84,13 @@ export function InterviewPanel({
       )}
 
       <GettingReady applicationId={applicationId} round={current} preparing={preparing} aiReady={aiReady} onPrepare={onPrepare} />
+      {/* Full navigation applies the practice page's microphone permission. */}
+      <a
+        href={`/applications/${encodeURIComponent(applicationId)}/mock-interview`}
+        className={buttonClassName("secondary", "sm", "self-start")}
+      >
+        Practice mock interview
+      </a>
 
       <section aria-labelledby="so-far" className="flex flex-col gap-1.5 border-t border-line pt-4">
         <h2 id="so-far" className="pb-1 text-[12.5px] text-muted">
