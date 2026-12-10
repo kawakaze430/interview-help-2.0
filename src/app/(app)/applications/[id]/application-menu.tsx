@@ -30,6 +30,10 @@ export function ApplicationMenu({ id, archived, onNotes }: { id: string; archive
               Notes
             </DropdownMenuItem>
           )}
+          {/* Use a document navigation so the practice page gets its microphone policy. */}
+          <DropdownMenuItem asChild>
+            <a href={`/applications/${encodeURIComponent(id)}/mock-interview`}>Mock interview</a>
+          </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => void archiveApplication(id, !archived)}>{archived ? "Unarchive" : "Archive"}</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => setDeleting(true)} className="text-danger data-highlighted:text-error-strong">
             Delete…

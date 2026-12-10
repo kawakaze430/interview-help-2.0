@@ -1,5 +1,8 @@
 import type { NextConfig } from "next";
 
+const permissionsPolicy = (speech: "(self)" | "()") =>
+  `camera=(), microphone=${speech}, on-device-speech-recognition=${speech}, geolocation=(), payment=(), usb=(), browsing-topics=()`;
+
 const nextConfig: NextConfig = {
   // The production image runs .next/standalone: the server and only the files
   // it needs (E12-1).
@@ -45,8 +48,12 @@ const nextConfig: NextConfig = {
           { key: "X-Frame-Options", value: "DENY" },
           // Links to postings don't tell job sites which application you opened.
           { key: "Referrer-Policy", value: "same-origin" },
-          { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()" },
+          { key: "Permissions-Policy", value: permissionsPolicy("()") },
         ],
+      },
+      {
+        source: "/applications/:id/mock-interview",
+        headers: [{ key: "Permissions-Policy", value: permissionsPolicy("(self)") }],
       },
       // Browsers ignore COOP over plain HTTP (except on localhost) and say so
       // in the console, so it's only sent behind HTTPS.
