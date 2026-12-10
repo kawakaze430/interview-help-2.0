@@ -22,6 +22,7 @@ import {
 import { matchScore, type Match, type Requirement, type Unit } from "@/lib/application-data";
 import type { ApplicationFlag } from "@/lib/application-flag";
 import type { HistoryEntry } from "@/lib/application-history";
+import { scoreAtsResume } from "@/lib/ats-score";
 import type { MessageDraft, MessageKind } from "@/lib/message-draft";
 import { changedLines, lineText } from "@/lib/changed-lines";
 import { rowAction } from "@/lib/applications-list";
@@ -43,7 +44,7 @@ import type { FactItem, ProfileData } from "@/lib/profile";
 import type { RefineSuggestions } from "@/lib/refine-suggestions";
 import { resumeContent, sectionsWithContent } from "@/lib/resume-content";
 import { inSidebar, sectionName, type SectionLayout } from "@/lib/resume-sections";
-import { hasSidebar, type ThemeData } from "@/lib/themes";
+import { hasSidebar, withoutSidebar, type ThemeData } from "@/lib/themes";
 import { TONES } from "@/lib/tones";
 import { cleanUnitText, isVerbatimUnit, unitName } from "@/lib/unit-text";
 
@@ -74,6 +75,8 @@ import {
   undoEmailRewrite,
   stopWritingApplication,
 } from "./actions";
+import { applyAtsKeywordFix, previewAtsKeywordFix, type AtsKeywordFix } from "./ats-actions";
+import { AtsPanel } from "./ats-panel";
 import { FitColumn, FitPanel, type GapAnswer } from "./fit-column";
 import { InterviewPanel, type InterviewView } from "./interview-panel";
 import { MessageDraftCard } from "./message-draft-card";
@@ -514,6 +517,38 @@ export function ApplicationView({
       setEditing((current) => (current === key ? null : current));
       flashing.start([key]);
     });
+  };
+
+  const applyKeywordFix = async ({ keyword, revision }: AtsKeywordFix) => {
+    const result = await applyAtsKeywordFix({ id: application.id, keyword, revision });
+    if (!result.ok) {
+      toast(result.error);
+      return false;
+    }
+    const { previous, unit } = result.data;
+    const key = keyOf(DocumentKind.RESUME, unit.id);
+    startTransition(() => router.refresh());
+    flashing.start([key]);
+    toast(`Added ${keyword} to the resume.`, {
+      action: {
+        label: "Undo",
+        onClick: async () => {
+          const undone = await restoreUnit({
+            id: application.id,
+            document: DocumentKind.RESUME,
+            unitId: unit.id,
+            text: previous.text,
+            unverified: previous.unverified,
+            expected: unit.text,
+          });
+          if (!undone.ok) return void toast(undone.error);
+          startTransition(() => router.refresh());
+          flashing.start([key]);
+          toast("Put the resume bullet back.");
+        },
+      },
+    });
+    return true;
   };
 
   const needsAi = () => {
@@ -1265,6 +1300,23 @@ export function ApplicationView({
                     onFollowBase={followBase}
                   />
                   {historyButton(DocumentKind.RESUME)}
+                  <AtsPanel
+                    canFix={editing?.startsWith("RESUME ") !== true && !Object.keys(saving).some((key) => key.startsWith("RESUME "))}
+                    getAnalysis={() =>
+                      scoreAtsResume({
+                        profile,
+                        units: resumeUnits,
+                        requirements,
+                        role: application.role || application.title,
+                        sections: sectionsChoice,
+                        layout: followLayout ? resumeTheme.layout : withoutSidebar(resumeTheme.layout),
+                        language: application.language,
+                        knownGaps,
+                      })
+                    }
+                    onPreview={(keyword) => previewAtsKeywordFix({ id: application.id, keyword })}
+                    onApply={applyKeywordFix}
+                  />
                 </span>
               }
             >

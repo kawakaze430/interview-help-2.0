@@ -41,6 +41,7 @@ import {
   updateNote,
 } from "./actions";
 import { ApplicationView, letterPlaces, type ApplicationViewProps } from "./application-view";
+import { applyAtsKeywordFix, previewAtsKeywordFix } from "./ats-actions";
 
 vi.mock("./actions", () => ({
   setApplicationTheme: vi.fn(async () => ({ ok: true, data: null })),
@@ -76,6 +77,10 @@ vi.mock("./actions", () => ({
   startCheckingRequirements: vi.fn(async () => ({ ok: true, data: "check-1" })),
   undoEmailRewrite: vi.fn(async () => ({ ok: true, data: null })),
   stopWritingApplication: vi.fn(async () => ({ ok: true, data: null })),
+}));
+vi.mock("./ats-actions", () => ({
+  previewAtsKeywordFix: vi.fn(),
+  applyAtsKeywordFix: vi.fn(),
 }));
 vi.mock("@/lib/copy-text", () => ({ copyText: vi.fn(async () => true) }));
 vi.mock("@/lib/jobs/actions", () => ({ retry: vi.fn(async () => ({ ok: true, data: null })) }));
@@ -170,6 +175,43 @@ beforeEach(() => {
 });
 
 const summary = demoResumeUnits()[0];
+
+describe("ATS fixes from the tailored resume", () => {
+  it("reviews profile evidence, applies only after confirmation, and undoes against the saved text", async () => {
+    const user = userEvent.setup();
+    const units = demoResumeUnits();
+    const profile = demoProfile();
+    const role = profile.experience.find(({ id }) => units.some((unit) => unit.id === `experience:${id}`))!;
+    const previous = units.find(({ id }) => id === `experience:${role.id}`)!;
+    const evidence = "Automated deployments with Kubernetes across 3 environments.";
+    role.bullets += `\n${evidence}`;
+    const unit = { ...previous, text: `${previous.text}\n${evidence}` };
+    const revision = "a".repeat(64);
+    const requirement = { text: "Experience with Kubernetes", kind: "skill" as const, skill: "Kubernetes", years: null, language: null };
+    vi.mocked(previewAtsKeywordFix).mockResolvedValueOnce({
+      ok: true,
+      data: { keyword: "Kubernetes", unitId: unit.id, unitLabel: unit.label, evidence, before: previous.text, after: unit.text, revision },
+    });
+    vi.mocked(applyAtsKeywordFix).mockResolvedValueOnce({ ok: true, data: { previous, unit } });
+
+    render(<ApplicationView {...props} profile={profile} requirements={[requirement]} />);
+    await user.click(screen.getByRole("button", { name: "ATS score" }));
+    const report = screen.getByRole("dialog", { name: "ATS compatibility" });
+    await user.click(within(report).getByRole("button", { name: "Review fix for Kubernetes" }));
+    expect(await within(report).findByRole("heading", { name: "Profile evidence" })).toBeVisible();
+    expect(previewAtsKeywordFix).toHaveBeenCalledOnce();
+    expect(applyAtsKeywordFix).not.toHaveBeenCalled();
+    await user.click(within(report).getByRole("button", { name: "Apply to resume" }));
+    await waitFor(() => expect(report).not.toBeInTheDocument());
+    expect(applyAtsKeywordFix).toHaveBeenCalledWith({ id: "app-1", keyword: "Kubernetes", revision });
+    const confirmation = vi.mocked(toast).mock.calls.find(([message]) => message === "Added Kubernetes to the resume.");
+    await act(async () => { await confirmation?.[1]?.action?.onClick(); });
+    expect(restoreUnit).toHaveBeenCalledWith({
+      id: "app-1", document: "RESUME", unitId: previous.id, text: previous.text, unverified: previous.unverified, expected: unit.text,
+    });
+    expect(router.refresh).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("the document tabs (E8-2)", () => {
   it("has Resume, Cover letter, Email, the posting and Notes, with a dot on what's ready (E30-2)", () => {
