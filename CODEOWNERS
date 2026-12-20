@@ -1,0 +1,11 @@
+# Governance, CI, Security, and Schema Code Ownership
+# Changes to any path below require review from @kawakaze430.
+
+/.github/workflows/ @kawakaze430
+/scripts/ci/        @kawakaze430
+/ci/                @kawakaze430
+/docs/engineering/  @kawakaze430
+/src/lib/auth/      @kawakaze430
+/prisma/            @kawakaze430
+/AGENTS.md          @kawakaze430
+/CONTRIBUTING.md    @kawakaze430

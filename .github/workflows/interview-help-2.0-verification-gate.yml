@@ -1,0 +1,119 @@
+name: Interview Help 2.0 Verification Gate
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verification-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  policy:
+    name: Interview Help 2.0 Policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@f4a75cfd619ee5ce8d5b864b0d183aff3c69b55a # v2.13.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Verify standalone repo hygiene
+        run: node scripts/verify-standalone.mjs
+
+      - name: Validate PR evidence and diff hygiene (non-draft PRs)
+        if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          printf '%s\n' "$PR_BODY" > "${RUNNER_TEMP}/pr-body.md"
+          git diff "${BASE_SHA}...${HEAD_SHA}" > "${RUNNER_TEMP}/pr.diff"
+          node scripts/ci/verify-pr-evidence.mjs \
+            --pr-body "${RUNNER_TEMP}/pr-body.md" \
+            --diff "${RUNNER_TEMP}/pr.diff"
+
+  verification_gate:
+    name: Interview Help 2.0 Verification Gate
+    needs: [policy]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+    steps:
+      - name: Fail closed if policy job did not succeed
+        if: needs.policy.result != 'success'
+        run: |
+          echo "Policy job did not succeed (result=${{ needs.policy.result }})."
+          exit 1
+
+      - name: Harden Runner
+        uses: step-security/harden-runner@f4a75cfd619ee5ce8d5b864b0d183aff3c69b55a # v2.13.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Enable Corepack and install frozen dependencies
+        run: |
+          corepack enable
+          yarn install --immutable
+
+      - name: Generate Prisma clients and validate schema
+        run: |
+          yarn generate
+          npx prisma validate --schema prisma/schema.prisma
+
+      - name: Run ESLint (0 errors, 0 warnings)
+        run: yarn lint --max-warnings=0
+
+      - name: Run strict TypeScript typecheck
+        run: yarn typecheck
+
+      - name: Run verification gate & auth guard test suites with JSON report
+        run: |
+          npx vitest run \
+            scripts/ci/verify-pr-evidence.test.ts \
+            src/lib/auth/prod-guard.test.ts \
+            src/lib/session-audit.test.ts \
+            --reporter=json \
+            --outputFile="${RUNNER_TEMP}/vitest-report.json"
+
+      - name: Validate JSON test report
+        run: node scripts/ci/verify-pr-evidence.mjs --test-report "${RUNNER_TEMP}/vitest-report.json"
