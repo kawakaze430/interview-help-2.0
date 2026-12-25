@@ -1,7 +1,8 @@
--- A resource can be metered at most once. Existing duplicates must be
--- reconciled against billing evidence by the operator before migration.
+-- Preserve historic ledger rows, including legitimate charges for updates.
+-- New charges are deduplicated per operation on a resource.
+ALTER TABLE "ProdUsageLedger" ADD COLUMN "operation" TEXT;
 CREATE UNIQUE INDEX "prod_metered_resource"
-  ON "ProdUsageLedger" ("tenantId", "featureCode", "resourceId");
+  ON "ProdUsageLedger" ("tenantId", "featureCode", "resourceId", "operation");
 
 CREATE TABLE "ProdStudioScope" (
   "tenantId" TEXT NOT NULL,

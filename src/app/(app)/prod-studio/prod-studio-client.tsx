@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export type FeatureKey = "f01" | "f02" | "f03" | "f04" | "f05" | "f06" | "f07" | "f08" | "f09" | "f10" | "f11" | "f12" | "f13" | "f14" | "f15" | "f16" | "f17" | "f18" | "f19" | "f20" | "f21" | "f22" | "f23" | "f24" | "f25" | "f26" | "f27" | "f28" | "f29" | "f30" | "f31" | "f32" | "f33" | "f34" | "f35" | "f36" | "f37" | "f38" | "f39" | "f40" | "f41" | "f42" | "f43" | "f44" | "f45" | "f46" | "f47" | "f48" | "f49" | "f50" | "f51" | "f52" | "f53" | "f54" | "f55" | "f56" | "f57" | "f58" | "f59" | "f60" | "f61" | "f62" | "f63" | "f64" | "f65" | "f66" | "f67" | "f68" | "f69" | "f70" | "f71" | "f72" | "f73" | "f74" | "f75" | "f76" | "f77" | "f78" | "f79" | "f80";
 
@@ -1346,6 +1346,8 @@ export function ProdStudioClient() {
   const [usageUnits, setUsageUnits] = useState(0);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
+  const pending = useRef<{ key: string; body: string } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
@@ -1387,6 +1389,10 @@ export function ProdStudioClient() {
           credentials: "same-origin",
           headers: { Accept: "application/json" },
         });
+        if (response.status === 404 && !cancelled) {
+          setUnavailable(true);
+          throw new Error(activeTab.code + " is not installed on this deployment.");
+        }
         if (!response.ok) {
           const errBody = (await response.json().catch(() => null)) as {
             error?: { message?: string };
@@ -1416,6 +1422,14 @@ export function ProdStudioClient() {
   }, [activeTab]);
 
   function handleSelectTab(tab: FeatureTab) {
+    if (tab.key === activeKey || submitting) return;
+    pending.current = null;
+    setLoading(true);
+    setUnavailable(false);
+    setItems([]);
+    setUsageUnits(0);
+    setDegraded(false);
+    setErrorMessage(null);
     setActiveKey(tab.key);
     setPrimaryInput(tab.defaultTitle);
     setStatusMessage(null);
@@ -1431,14 +1445,18 @@ export function ProdStudioClient() {
     setErrorMessage(null);
     setStatusMessage(null);
     try {
+      pending.current ??= {
+        key: "ui-" + activeTab.key + "-" + crypto.randomUUID(),
+        body: JSON.stringify(buildCreatePayload(activeTab.key, primaryInput.trim())),
+      };
       const response = await fetch(activeTab.endpoint, {
         method: "POST",
         credentials: "same-origin",
         headers: {
           "Content-Type": "application/json",
-          "Idempotency-Key": `ui-${activeTab.key}-${Date.now()}`,
+          "Idempotency-Key": pending.current.key,
         },
-        body: JSON.stringify(buildCreatePayload(activeTab.key, primaryInput.trim())),
+        body: pending.current.body,
       });
       if (!response.ok) {
         const errBody = (await response.json().catch(() => null)) as {
@@ -1446,6 +1464,7 @@ export function ProdStudioClient() {
         } | null;
         throw new Error(errBody?.error?.message ?? `Create failed (${response.status})`);
       }
+      pending.current = null;
       setStatusMessage(`${activeTab.code} record created.`);
       await loadRecords(activeTab);
     } catch (err) {
@@ -1456,6 +1475,7 @@ export function ProdStudioClient() {
   }
 
   async function handleUpdate(record: ProdRecord) {
+    setSubmitting(true);
     setErrorMessage(null);
     setStatusMessage(null);
     try {
@@ -1475,10 +1495,13 @@ export function ProdStudioClient() {
       await loadRecords(activeTab);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Update failed.");
+    } finally {
+      setSubmitting(false);
     }
   }
 
   async function handleDelete(record: ProdRecord) {
+    setSubmitting(true);
     setErrorMessage(null);
     setStatusMessage(null);
     try {
@@ -1496,6 +1519,8 @@ export function ProdStudioClient() {
       await loadRecords(activeTab);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Delete failed.");
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -1503,9 +1528,9 @@ export function ProdStudioClient() {
     <main className="mx-auto max-w-5xl space-y-6 p-6">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b pb-4">
         <div>
-          <h1 className="text-2xl font-semibold">Production Workbench (Batch 1: R06-F01–F05)</h1>
+          <h1 className="text-2xl font-semibold">Studio · R06-F01–F80</h1>
           <p className="text-sm text-neutral-600">
-            Authenticated Prisma-backed CRUD controls with optimistic locking and immutable usage ledger.
+            Select an installed feature. Creating a sample record uses your subject and example data and may consume usage units.
           </p>
         </div>
         <div className="flex items-center gap-3 text-sm">
@@ -1521,13 +1546,14 @@ export function ProdStudioClient() {
         </div>
       </header>
 
-      <nav aria-label="Batch 1 Features" className="flex flex-wrap gap-2">
+      <nav aria-label="Studio features" className="flex flex-wrap gap-2">
         {BATCH01_TABS.map((tab) => {
           const isSelected = tab.key === activeTab.key;
           return (
             <button
               key={tab.key}
               type="button"
+              disabled={submitting}
               aria-pressed={isSelected}
               onClick={() => handleSelectTab(tab)}
               className={
@@ -1563,13 +1589,14 @@ export function ProdStudioClient() {
             id="prod-primary-input"
             type="text"
             value={primaryInput}
-            onChange={(e) => setPrimaryInput(e.target.value)}
+            disabled={submitting || unavailable}
+            onChange={(e) => { pending.current = null; setPrimaryInput(e.target.value); }}
             className="w-full rounded border px-3 py-2 text-sm"
           />
         </div>
         <button
           type="submit"
-          disabled={submitting}
+          disabled={submitting || unavailable || loading}
           className="rounded bg-neutral-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
         >
           {submitting ? "Running..." : `Create ${activeTab.code}`}
@@ -1579,7 +1606,7 @@ export function ProdStudioClient() {
       <section aria-label="Persisted Records" className="space-y-3">
         {loading ? (
           <p className="text-sm text-neutral-500">Loading records...</p>
-        ) : items.length === 0 ? (
+        ) : errorMessage && !items.length ? null : items.length === 0 ? (
           <p className="rounded border border-dashed p-6 text-center text-sm text-neutral-500">
             No {activeTab.code} records yet. Create one above to verify live persistence.
           </p>
@@ -1596,6 +1623,7 @@ export function ProdStudioClient() {
                 <div className="flex gap-2">
                   <button
                     type="button"
+                    disabled={submitting}
                     onClick={() => handleUpdate(item)}
                     className="rounded border px-2.5 py-1 text-xs hover:bg-neutral-50"
                   >
@@ -1603,6 +1631,7 @@ export function ProdStudioClient() {
                   </button>
                   <button
                     type="button"
+                    disabled={submitting}
                     onClick={() => handleDelete(item)}
                     className="rounded border border-red-300 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50"
                   >

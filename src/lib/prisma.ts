@@ -2,6 +2,7 @@ import "server-only";
 
 import type { PrismaClient } from "@/generated/prisma/client";
 import { createPrismaClient } from "@/lib/database";
+import { studioContext } from "@/lib/prod/context";
 import { env } from "@/lib/env";
 
 // Reuse one client across hot reloads in development instead of opening a new
@@ -20,7 +21,7 @@ function client(): PrismaClient {
  */
 export const prisma: PrismaClient = new Proxy({} as PrismaClient, {
   get(_, key) {
-    const target = client();
+    const target = studioContext.getStore()?.tx ?? client();
     const value = Reflect.get(target, key, target);
     return typeof value === "function" ? value.bind(target) : value;
   },

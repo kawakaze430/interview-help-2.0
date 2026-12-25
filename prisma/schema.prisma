@@ -1438,11 +1438,12 @@ model ProdUsageLedger {
   resourceId    String
   actorId       String
   unitsConsumed Int
+  operation     String?
   createdAt     DateTime @default(now())
 
   @@index([tenantId, featureCode, createdAt])
   @@index([tenantId, resourceId])
-  @@unique([tenantId, featureCode, resourceId], map: "prod_metered_resource")
+  @@unique([tenantId, featureCode, resourceId, operation], map: "prod_metered_resource")
 }
 
 /// R06-F01: Evidence-Anchored Resume Tailoring persistent state record.

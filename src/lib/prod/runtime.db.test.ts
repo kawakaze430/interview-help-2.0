@@ -1,0 +1,124 @@
+import { NextRequest } from "next/server";
+import { afterAll, beforeEach, expect, it } from "vitest";
+import { createTestClient, resetDatabase } from "@/test/db";
+import { authenticateAndAuthorize, hashApiKey } from "@/lib/auth/prod-guard";
+import { PrismaResumeTailoringRepository, PrismaUsageLedgerRepository } from "./batch01-repositories";
+import { createSseResponse, TenantResilienceController } from "./batch01-kernel";
+import { studioContext } from "./context";
+import { studioPath } from "./paths";
+import { runStudioRequest } from "./runtime";
+import { workspace } from "./workspace";
+
+const db = createTestClient();
+beforeEach(() => resetDatabase(db));
+afterAll(() => db.$disconnect());
+
+const url = "https://app.test/api/v2/prod/resume-tailoring";
+const path = studioPath(new URL(url).pathname)!;
+const principal = { tenantId: "tenant", actorId: "actor", roles: ["member"], authMethod: "api_key" } as const;
+const verify = async () => ({ ok: true as const, principal });
+const scope = { tenantId: principal.tenantId, feature: path.feature };
+const command = (method: string, body?: object, headers?: Record<string, string>) =>
+  workspace(new Request("https://app.test/api/studio/keys", { method, body: JSON.stringify(body), headers }), db);
+
+it("provisions once and issues, scopes, renames, revokes and removes access immediately", async () => {
+  expect((await command("GET")).status).toBe(200);
+  expect((await command("POST", { action: "issue", label: "bad", days: 91 })).status).toBe(400);
+  expect((await command("POST", { action: "issue", label: "key", days: 1 })).status).toBe(409);
+  expect((await command("POST", { action: "setup" }, { "x-api-key": "bad" })).status).toBe(403);
+  const setup = await command("POST", { action: "setup" });
+  const { tenantId } = await setup.json();
+  expect(setup.status).toBe(201);
+  expect((await command("POST", { action: "setup" })).status).toBe(409);
+  const issued = await command("POST", { action: "issue", label: "first", days: 1 });
+  const { key, secret } = await issued.json();
+  expect(issued.headers.get("cache-control")).toContain("no-store");
+  const check = () => db.$transaction(tx => studioContext.run({
+    ...scope, tx, actorId: "session-owner", tenantId, degraded: false, operation: "read",
+  }, () => authenticateAndAuthorize(new Request(url, { headers: { "x-api-key": secret } }), { requiredRoles: ["member"] })));
+  expect((await check()).ok).toBe(true);
+  const listing = await (await command("GET")).text();
+  expect(listing).not.toContain(secret);
+  expect(listing).not.toContain(hashApiKey(secret));
+  expect((await command("PATCH", { id: key.id, label: "new" })).status).toBe(200);
+  expect((await command("DELETE", { id: "unknown" })).status).toBe(404);
+  await db.prodTenantMembership.updateMany({ data: { roles: ["owner"] } });
+  expect((await check()).ok).toBe(false);
+  await db.prodTenantMembership.updateMany({ data: { roles: ["owner", "member"] } });
+  expect((await command("DELETE", { id: key.id })).status).toBe(200);
+  expect((await check()).ok).toBe(false);
+  expect((await command("DELETE", { id: key.id })).status).toBe(404);
+  await db.prodTenantMembership.updateMany({ data: { status: "disabled" } });
+  expect((await command("POST", { action: "setup" })).status).toBe(403);
+});
+
+const post = (body = "{}") => new NextRequest(url, {
+  method: "POST", body, headers: { "idempotency-key": "same" },
+});
+const repo = new PrismaResumeTailoringRepository();
+const ledger = new PrismaUsageLedgerRepository();
+async function create(req: NextRequest) {
+  const { actorId, tenantId } = principal;
+  const idempotencyKey = req.headers.get("idempotency-key")!;
+  const existing = await repo.findByIdempotencyKey(tenantId, idempotencyKey);
+  if (existing) return Response.json(existing);
+  const row = await repo.create({
+    actorId, tenantId, idempotencyKey, payloadHash: "sha", payloadJson: {}, resultJson: {},
+    status: "OK", auditChecksum: "checksum", degradedFallbackUsed: false,
+  });
+  await ledger.recordUsage({ actorId, tenantId, featureCode: scope.feature, resourceId: row.id, unitsConsumed: 3 });
+  return Response.json(row, { status: 201 });
+}
+
+it("serializes competing writes, commits exactly one charge and rejects a changed retry", async () => {
+  const send = () => runStudioRequest(post(), path, create, db, verify);
+  const pair = await Promise.all([send(), send()]);
+  expect(pair.map(x => x.status).sort()).toEqual([200, 201]);
+  expect(await db.prodResumeTailoringRun.count()).toBe(1);
+  expect(await db.prodUsageLedger.count()).toBe(1);
+  expect(await db.prodStudioChange.count()).toBe(1);
+  expect((await runStudioRequest(post('{"changed":true}'), path, create, db, verify)).status).toBe(409);
+  const other = async () => ({ ok: true as const, principal: { ...principal, actorId: "different" } });
+  expect((await runStudioRequest(post(), path, create, db, other)).status).toBe(409);
+});
+
+it("rolls back the entity, journal and charge on rejection or exception", async () => {
+  const result = await runStudioRequest(post(), path, async req => {
+    await create(req);
+    return new Response(null, { status: 422 });
+  }, db, verify);
+  expect(result.status).toBe(422);
+  await expect(runStudioRequest(post(), path, async req => {
+    await create(req);
+    throw Error("abort");
+  }, db, verify)).rejects.toThrow("abort");
+  expect(await db.prodResumeTailoringRun.count()).toBe(0);
+  expect(await db.prodUsageLedger.count()).toBe(0);
+  expect(await db.prodStudioChange.count()).toBe(0);
+});
+
+it("persists the breaker across controllers and rejects requests over the shared budget", async () => {
+  for (let i = 0; i < 6; i++) {
+    await runStudioRequest(new NextRequest(url), path, async () => {
+      const control = new TenantResilienceController();
+      expect(control.consumeRateLimit(scope.tenantId)).toBe(true);
+      expect(control.isDegraded(scope.tenantId)).toBe(i === 5);
+      control.recordFailure(scope.tenantId);
+      return Response.json({});
+    }, db, verify);
+  }
+  await db.prodStudioScope.updateMany({ data: { milliTokens: 0, refilledAt: new Date(Date.now() + 10000) } });
+  expect((await runStudioRequest(post(), path, create, db, verify)).status).toBe(429);
+});
+
+it("resumes the metadata stream and closes on deletion", async () => {
+  const resourceId = "abc";
+  await db.prodStudioChange.create({ data: { ...scope, resourceId, actorId: principal.actorId, action: "DELETE" } });
+  const events = (cursor: string) => runStudioRequest(new NextRequest(url + "/abc/stream", {
+    headers: { "Last-Event-ID": cursor },
+  }), { ...path, resourceId, stream: true }, async () => createSseResponse([]), db, verify);
+  expect((await events("-1")).status).toBe(400);
+  const text = await (await events("0")).text();
+  expect(text).toContain("DELETE");
+  expect(text).not.toContain("actorId");
+}, 10000);

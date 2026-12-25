@@ -4,6 +4,7 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto
 
 import { NextResponse } from "next/server";
 
+import { studioContext } from "./context";
 import { deriveKey } from "@/lib/keys";
 
 export interface CloudEventEnvelope<T> {
@@ -169,6 +170,8 @@ export class TenantResilienceController {
   }
 
   isDegraded(tenantId: string, nowMs = Date.now()): boolean {
+    const state = studioContext.getStore();
+    if (state?.tenantId === tenantId) return state.degraded;
     if (this.degradedTenants.has(tenantId)) return true;
     const until = this.openUntil.get(tenantId);
     if (until !== undefined && nowMs < until) return true;
@@ -176,6 +179,8 @@ export class TenantResilienceController {
   }
 
   recordFailure(tenantId: string, nowMs = Date.now()): void {
+    const state = studioContext.getStore();
+    if (state?.tenantId === tenantId) { state.failure = true; return; }
     const list = (this.failures.get(tenantId) ?? []).filter((ts) => nowMs - ts <= this.windowMs);
     list.push(nowMs);
     this.failures.set(tenantId, list);
@@ -185,11 +190,15 @@ export class TenantResilienceController {
   }
 
   recordSuccess(tenantId: string): void {
+    const state = studioContext.getStore();
+    if (state?.tenantId === tenantId) { state.failure = false; return; }
     this.failures.delete(tenantId);
     this.openUntil.delete(tenantId);
   }
 
   consumeRateLimit(tenantId: string, nowMs = Date.now()): boolean {
+    const state = studioContext.getStore();
+    if (state?.tenantId === tenantId) return true; // Charged at admission before the handler.
     const existing = this.buckets.get(tenantId);
     if (!existing) {
       this.buckets.set(tenantId, { tokens: this.rateLimitCapacity - 1, lastRefillMs: nowMs });

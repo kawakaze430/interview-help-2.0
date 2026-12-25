@@ -1,0 +1,178 @@
+import "server-only";
+
+import { setTimeout as delay } from "node:timers/promises";
+import { NextRequest } from "next/server";
+import type { Prisma } from "@/generated/prisma/client";
+import { authenticateAndAuthorize, type AuthenticatedPrincipal } from "@/lib/auth/prod-guard";
+import { prisma } from "@/lib/prisma";
+import { jsonNoStore, sha256Hex } from "./batch01-kernel";
+import { studioContext, type StudioContext } from "./context";
+import type { studioPath } from "./paths";
+
+type Path = NonNullable<ReturnType<typeof studioPath>>;
+type Scope = { tenantId: string; feature: string };
+const roles = ["owner", "admin", "coach", "member", "viewer"] as const;
+const error = (code: string, message: string, status: number) => jsonNoStore({ error: { code, message } }, status);
+const conflict = () => error("IDEMPOTENCY_CONFLICT", "Request already processed with different data or identity.", 409);
+class Rollback extends Error {
+  constructor(readonly response: Response) { super("Uncommitted Studio response"); }
+}
+
+async function lock(tx: Prisma.TransactionClient, scope: Scope) {
+  return tx.prodStudioScope.upsert({
+    where: { tenantId_feature: scope }, create: scope, update: { revision: { increment: 1 } },
+  });
+}
+
+// Admission commits separately so invalid requests and rolled back writes also cost a token.
+async function admit(db: typeof prisma, scope: Scope) {
+  return db.$transaction(async tx => {
+    const state = await lock(tx, scope);
+    const now = Math.max(Date.now(), state.refilledAt.getTime());
+    const available = Math.min(60_000, state.milliTokens + 2 * (now - state.refilledAt.getTime()));
+    if (available < 1000) return false;
+    await tx.prodStudioScope.update({
+      where: { tenantId_feature: scope },
+      data: { milliTokens: available - 1000, refilledAt: new Date(now) },
+    });
+    return true;
+  });
+}
+
+async function report(tx: Prisma.TransactionClient, scope: Scope, failed: boolean) {
+  const row = await lock(tx, scope);
+  const now = Date.now();
+  const failures = failed && Array.isArray(row.failures)
+    ? row.failures.filter((v): v is number => typeof v === "number" && now - v <= 30_000).slice(-4)
+    : [];
+  if (failed) failures.push(now);
+  const blockedUntil = failures.length >= 5 ? new Date(now + 15_000) : null;
+  await tx.prodStudioScope.update({ where: { tenantId_feature: scope }, data: { failures, blockedUntil } });
+}
+
+async function authorize(request: Request) {
+  return authenticateAndAuthorize(request, { requiredRoles: roles });
+}
+
+async function bodyHash(request: Request) {
+  const reader = request.clone().body?.getReader();
+  if (!reader) return sha256Hex("");
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if ((size += value.length) > 2_097_152) {
+      void reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  return sha256Hex(Buffer.concat(chunks).toString("base64"));
+}
+
+export async function runStudioRequest(
+  request: NextRequest, path: Path, invoke: (req: NextRequest) => Promise<Response>,
+  db = prisma, verify = authorize,
+) {
+  const auth = await verify(request);
+  if (!auth.ok) return auth.response;
+  const { tenantId, actorId } = auth.principal;
+  const scope = { tenantId, feature: path.feature };
+  if (!await admit(db, scope)) {
+    return jsonNoStore({ error: { code: "RATE_LIMITED", message: "Retry shortly." } }, 429, { "Retry-After": "1" });
+  }
+  const { method } = request;
+  const create = method === "POST";
+  const change = create || method === "PATCH" || method === "DELETE" || method === "PUT";
+  const cursor = request.headers.get("last-event-id");
+  if (path.stream && cursor !== null && (!/^\d{1,10}$/.test(cursor) || Number(cursor) > 2147483647)) {
+    return error("INVALID_CURSOR", "Invalid stream cursor.", 400);
+  }
+  const key = request.headers.get("idempotency-key") || request.headers.get("x-idempotency-key");
+  if (key && (key.length > 200 || key.includes(","))) return error("INVALID_KEY", "Invalid idempotency key.", 400);
+  const requestHash = change ? await bodyHash(request) : null;
+  if (change && !requestHash) return error("PAYLOAD_TOO_LARGE", "Request exceeds 2 MiB.", 413);
+  const keyHash = create ? sha256Hex(key || ("auto:" + actorId + ":" + requestHash)) : null;
+  let req = request;
+  if (keyHash) {
+    const headers = new Headers(request.headers);
+    headers.set("idempotency-key", keyHash);
+    headers.set("x-idempotency-key", keyHash);
+    req = new NextRequest(request, { headers });
+  }
+
+  try {
+    const result = await db.$transaction(async tx => {
+      const state = await lock(tx, scope);
+      const receipt = keyHash && await tx.prodStudioChange.findUnique({
+        where: { tenantId_feature_keyHash: { ...scope, keyHash } },
+      });
+      if (receipt && (receipt.actorId !== actorId || receipt.requestHash !== requestHash)) throw new Rollback(conflict());
+      const context: StudioContext = {
+        tx, ...scope, actorId, operation: create ? "create" : method + ":" + state.revision,
+        degraded: !!state.blockedUntil && state.blockedUntil.getTime() > Date.now(),
+      };
+      const response = await studioContext.run(context, () => invoke(req));
+      if (!response.ok) throw new Rollback(response);
+      if (receipt && context.meteredId) throw new Rollback(conflict());
+      if (create && !receipt && !context.meteredId) throw new Error("Missing metered creation");
+      if (change && !receipt) {
+        const resourceId = create ? context.meteredId : path.resourceId;
+        if (!resourceId || (context.meteredId && context.meteredId !== resourceId)) throw new Error("Invalid resource");
+        await tx.prodStudioChange.create({ data: { ...scope, actorId, resourceId, action: method, keyHash, requestHash } });
+      }
+      if (context.failure !== undefined && !context.degraded) await report(tx, scope, context.failure);
+      const latest = path.stream && cursor === null ? await tx.prodStudioChange.findFirst({
+        where: { ...scope, resourceId: path.resourceId }, orderBy: { seq: "desc" },
+      }) : null;
+      return { response, seq: latest?.seq ?? Number(cursor) };
+    }, { maxWait: 5000, timeout: 15000 });
+    if (path.stream && result.response.headers.get("content-type")?.includes("text/event-stream")) {
+      return subscribe(request, path, auth.principal, result.response, result.seq, db, verify);
+    }
+    return result.response;
+  } catch (err) {
+    if (err instanceof Rollback && err.response.status < 500) return err.response;
+    if (err && typeof err === "object" && "code" in err && err.code === "P2002") return conflict();
+    await db.$transaction(tx => report(tx, scope, true));
+    if (err instanceof Rollback) return err.response;
+    throw err;
+  }
+}
+
+// A bounded connection supports reconnect without holding a database transaction.
+// Replay metadata only. The feature's own GET applies access checks to record contents.
+async function subscribe(request: Request, path: Path, actor: AuthenticatedPrincipal,
+  snapshot: Response, seq: number, db: typeof prisma, verify: typeof authorize) {
+  const initial = await snapshot.text();
+  const encoder = new TextEncoder();
+  const stop = new AbortController();
+  const signal = AbortSignal.any([request.signal, stop.signal]);
+  const until = Date.now() + 45_000;
+  let last = seq;
+  return new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(initial.replace(/^id: .*$/gm, "id: " + seq)));
+    },
+    async pull(controller) {
+      if (signal.aborted || Date.now() >= until) return controller.close();
+      await delay(2000, undefined, { signal }).catch(err => { if (!signal.aborted) throw err; });
+      if (signal.aborted) return;
+      const auth = await verify(request);
+      if (!auth.ok || auth.principal.actorId !== actor.actorId || auth.principal.tenantId !== actor.tenantId ||
+          actor.roles.some(role => !auth.principal.roles.includes(role))) return controller.close();
+      const rows = await db.prodStudioChange.findMany({
+        where: { tenantId: actor.tenantId, feature: path.feature, resourceId: path.resourceId, seq: { gt: last } },
+        select: { seq: true, action: true, resourceId: true, createdAt: true }, orderBy: { seq: "asc" }, take: 50,
+      });
+      if (!rows.length) controller.enqueue(encoder.encode(": keep-alive\n\n"));
+      for (const row of rows) {
+        last = row.seq;
+        controller.enqueue(encoder.encode("id: " + last + "\nevent: change\ndata: " + JSON.stringify(row) + "\n\n"));
+        if (row.action === "DELETE") return controller.close();
+      }
+    },
+    cancel() { stop.abort(); },
+  }), { headers: { "Content-Type": "text/event-stream", "Cache-Control": "private, no-store", "X-Accel-Buffering": "no" } });
+}

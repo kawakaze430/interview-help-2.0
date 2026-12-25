@@ -1,4 +1,4 @@
-import { Bot, BriefcaseBusiness, FileText, Gauge, House, Inbox, Rocket, Search, Settings, UserRound, type LucideIcon } from "lucide-react";
+import { Bot, BriefcaseBusiness, FileText, Gauge, House, PanelsTopLeft, Inbox, Rocket, Search, Settings, UserRound, type LucideIcon } from "lucide-react";
 
 // The app's sections, shared by the sidebar and the page bar so they always agree.
 
@@ -52,6 +52,7 @@ export const NAV: { label?: string; items: NavItem[]; profiles?: true }[] = [
   },
   {
     items: [
+      { href: "/prod-studio", label: "Studio", icon: PanelsTopLeft },
       // Tokens used per AI task (#290).
       { href: "/usage", label: "Usage", icon: Gauge },
       { href: "/settings", label: "Settings", icon: Settings },
