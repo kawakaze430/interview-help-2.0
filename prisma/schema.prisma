@@ -1442,6 +1442,7 @@ model ProdUsageLedger {
 
   @@index([tenantId, featureCode, createdAt])
   @@index([tenantId, resourceId])
+  @@unique([tenantId, featureCode, resourceId], map: "prod_metered_resource")
 }
 
 /// R06-F01: Evidence-Anchored Resume Tailoring persistent state record.
@@ -3363,4 +3364,34 @@ model ProdAutonomousNlExecution {
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, deletedAt, createdAt])
   @@map("interview_help_2_0_autonomous_nl_executions_f80")
+}
+
+/// One serialized admission decision per tenant and workload across all replicas.
+model ProdStudioScope {
+  tenantId     String
+  feature      String
+  revision     Int       @default(0)
+  milliTokens  Int       @default(60000)
+  refilledAt   DateTime  @default(now())
+  failures     Json      @default("[]")
+  blockedUntil DateTime?
+
+  @@id([tenantId, feature])
+}
+
+/// Metadata-only changes, committed with the corresponding state and ledger row.
+model ProdStudioChange {
+  seq         Int      @id @default(autoincrement())
+  tenantId    String
+  actorId     String
+  feature     String
+  resourceId  String
+  action      String
+  version     Int?
+  keyHash     String?
+  requestHash String?
+  createdAt   DateTime @default(now())
+
+  @@unique([tenantId, feature, keyHash], map: "prod_request_receipt")
+  @@index([tenantId, feature, resourceId, seq], map: "prod_change_cursor")
 }

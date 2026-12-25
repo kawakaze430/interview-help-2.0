@@ -1,0 +1,30 @@
+-- A resource can be metered at most once. Existing duplicates must be
+-- reconciled against billing evidence by the operator before migration.
+CREATE UNIQUE INDEX "prod_metered_resource"
+  ON "ProdUsageLedger" ("tenantId", "featureCode", "resourceId");
+
+CREATE TABLE "ProdStudioScope" (
+  "tenantId" TEXT NOT NULL,
+  "feature" TEXT NOT NULL,
+  "revision" INTEGER NOT NULL DEFAULT 0,
+  "milliTokens" INTEGER NOT NULL DEFAULT 60000,
+  "refilledAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "failures" JSONB NOT NULL DEFAULT '[]',
+  "blockedUntil" TIMESTAMP(3),
+  PRIMARY KEY ("tenantId", "feature")
+);
+
+CREATE TABLE "ProdStudioChange" (
+  "seq" SERIAL PRIMARY KEY,
+  "tenantId" TEXT NOT NULL,
+  "actorId" TEXT NOT NULL,
+  "feature" TEXT NOT NULL,
+  "resourceId" TEXT NOT NULL,
+  "action" TEXT NOT NULL,
+  "version" INTEGER,
+  "keyHash" TEXT,
+  "requestHash" TEXT,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX "prod_request_receipt" ON "ProdStudioChange" ("tenantId", "feature", "keyHash");
+CREATE INDEX "prod_change_cursor" ON "ProdStudioChange" ("tenantId", "feature", "resourceId", "seq");
