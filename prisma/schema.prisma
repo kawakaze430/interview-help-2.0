@@ -1581,10 +1581,10 @@ model ProdJobClipperQuery {
   degradedFallbackUsed Boolean   @default(false)
   deletedAt            DateTime?
   createdAt            DateTime  @default(now())
-  updatedAt            DateTime  @updatedAt
+  updatedAt            DateTime  @default(now()) @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
-  @@index([tenantId, deletedAt, createdAt])
+  @@unique([tenantId, idempotencyKey], map: "f06_tenant_idempotency_key")
+  @@index([tenantId, deletedAt, createdAt], map: "f06_tenant_deleted_created_idx")
   @@map("interview_help_2_0_core_f06_state_f06")
 }
 
@@ -1605,10 +1605,10 @@ model ProdFunnelAnalyticsRun {
   degradedFallbackUsed Boolean   @default(false)
   deletedAt            DateTime?
   createdAt            DateTime  @default(now())
-  updatedAt            DateTime  @updatedAt
+  updatedAt            DateTime  @default(now()) @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
-  @@index([tenantId, deletedAt, createdAt])
+  @@unique([tenantId, idempotencyKey], map: "f07_tenant_idempotency_key")
+  @@index([tenantId, deletedAt, createdAt], map: "f07_tenant_deleted_created_idx")
   @@map("interview_help_2_0_core_f07_state_f07")
 }
 
@@ -1629,10 +1629,10 @@ model ProdCoachReviewSession {
   degradedFallbackUsed Boolean   @default(false)
   deletedAt            DateTime?
   createdAt            DateTime  @default(now())
-  updatedAt            DateTime  @updatedAt
+  updatedAt            DateTime  @default(now()) @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
-  @@index([tenantId, deletedAt, createdAt])
+  @@unique([tenantId, idempotencyKey], map: "f08_tenant_idempotency_key")
+  @@index([tenantId, deletedAt, createdAt], map: "f08_tenant_deleted_created_idx")
   @@map("interview_help_2_0_core_f08_state_f08")
 }
 
@@ -1653,10 +1653,10 @@ model ProdRebacIncident {
   degradedFallbackUsed Boolean   @default(false)
   deletedAt            DateTime?
   createdAt            DateTime  @default(now())
-  updatedAt            DateTime  @updatedAt
+  updatedAt            DateTime  @default(now()) @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
-  @@index([tenantId, deletedAt, createdAt])
+  @@unique([tenantId, idempotencyKey], map: "f09_tenant_idempotency_key")
+  @@index([tenantId, deletedAt, createdAt], map: "f09_tenant_deleted_created_idx")
   @@map("interview_help_2_0_reliability_incidents_f09")
 }
 
@@ -1677,10 +1677,10 @@ model ProdAiRoutingTrace {
   degradedFallbackUsed Boolean   @default(false)
   deletedAt            DateTime?
   createdAt            DateTime  @default(now())
-  updatedAt            DateTime  @updatedAt
+  updatedAt            DateTime  @default(now()) @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
-  @@index([tenantId, deletedAt, createdAt])
+  @@unique([tenantId, idempotencyKey], map: "f10_tenant_idempotency_key")
+  @@index([tenantId, deletedAt, createdAt], map: "f10_tenant_deleted_created_idx")
   @@map("interview_help_2_0_ai_routing_traces_f10")
 }
 
@@ -1701,10 +1701,10 @@ model ProdTelemetrySloWindow {
   degradedFallbackUsed Boolean   @default(false)
   deletedAt            DateTime?
   createdAt            DateTime  @default(now())
-  updatedAt            DateTime  @updatedAt
+  updatedAt            DateTime  @default(now()) @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
-  @@index([tenantId, deletedAt, createdAt])
+  @@unique([tenantId, idempotencyKey], map: "f11_tenant_idempotency_key")
+  @@index([tenantId, deletedAt, createdAt], map: "f11_tenant_deleted_created_idx")
   @@map("interview_help_2_0_telemetry_slo_windows_f11")
 }
 
@@ -1725,10 +1725,10 @@ model ProdMcpToolInvocation {
   degradedFallbackUsed Boolean   @default(false)
   deletedAt            DateTime?
   createdAt            DateTime  @default(now())
-  updatedAt            DateTime  @updatedAt
+  updatedAt            DateTime  @default(now()) @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
-  @@index([tenantId, deletedAt, createdAt])
+  @@unique([tenantId, idempotencyKey], map: "f12_tenant_idempotency_key")
+  @@index([tenantId, deletedAt, createdAt], map: "f12_tenant_deleted_created_idx")
   @@map("interview_help_2_0_mcp_tool_invocations_f12")
 }
 
@@ -1749,10 +1749,10 @@ model ProdCloudEventOutbox {
   degradedFallbackUsed Boolean   @default(false)
   deletedAt            DateTime?
   createdAt            DateTime  @default(now())
-  updatedAt            DateTime  @updatedAt
+  updatedAt            DateTime  @default(now()) @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
-  @@index([tenantId, deletedAt, createdAt])
+  @@unique([tenantId, idempotencyKey], map: "f13_tenant_idempotency_key")
+  @@index([tenantId, deletedAt, createdAt], map: "f13_tenant_deleted_created_idx")
   @@map("interview_help_2_0_cloudevents_outbox_f13")
 }
 
@@ -1773,10 +1773,10 @@ model ProdSearchSyncCheckpoint {
   degradedFallbackUsed Boolean   @default(false)
   deletedAt            DateTime?
   createdAt            DateTime  @default(now())
-  updatedAt            DateTime  @updatedAt
+  updatedAt            DateTime  @default(now()) @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
-  @@index([tenantId, deletedAt, createdAt])
+  @@unique([tenantId, idempotencyKey], map: "f14_tenant_idempotency_key")
+  @@index([tenantId, deletedAt, createdAt], map: "f14_tenant_deleted_created_idx")
   @@map("interview_help_2_0_search_sync_checkpoints_f14")
 }
 
@@ -1797,10 +1797,10 @@ model ProdCiQualitySnapshot {
   degradedFallbackUsed Boolean   @default(false)
   deletedAt            DateTime?
   createdAt            DateTime  @default(now())
-  updatedAt            DateTime  @updatedAt
+  updatedAt            DateTime  @default(now()) @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
-  @@index([tenantId, deletedAt, createdAt])
+  @@unique([tenantId, idempotencyKey], map: "f15_tenant_idempotency_key")
+  @@index([tenantId, deletedAt, createdAt], map: "f15_tenant_deleted_created_idx")
   @@map("interview_help_2_0_ci_quality_snapshots_f15")
 }
 

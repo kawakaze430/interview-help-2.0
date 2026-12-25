@@ -72,7 +72,7 @@ export async function workspace(request: Request, db = prisma) {
     }
     const changed = await tx.prodApiKey.updateMany({
       where: { ...where, id: input.id },
-      data: "label" in input ? { label: input.label } : { revokedAt: new Date() },
+      data: method === "PATCH" ? { label: label.parse(data.label) } : { revokedAt: new Date() },
     });
     return changed.count === 1 ? jsonNoStore({ changed: true }) : fail(404, "Active key not found.");
   });

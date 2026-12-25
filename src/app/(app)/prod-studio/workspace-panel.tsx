@@ -54,7 +54,7 @@ export function WorkspacePanel() {
         <p>Create the first workspace for this installation. Only the signed-in owner can manage access.</p>
         <button className={control} disabled={busy} onClick={() => change("POST", { action: "setup" })}>Create workspace</button>
       </>}
-      {space?.configured && <details open={!!secret || undefined}>
+      {space?.configured && <details>
         <summary className="cursor-pointer">Member API keys · {space.tenantId}</summary>
         <p className="my-2 text-sm">Keys can read and edit member records. New keys expire after 30 days.</p>
         <fieldset disabled={busy} className="space-y-3">

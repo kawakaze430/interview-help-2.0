@@ -1,6 +1,8 @@
-import { Bot, BriefcaseBusiness, FileText, Gauge, House, PanelsTopLeft, Inbox, Rocket, Search, Settings, UserRound, type LucideIcon } from "lucide-react";
+import { Bot, BriefcaseBusiness, FileText, Gauge, House, Inbox, Rocket, Search, Settings, UserRound, type LucideIcon } from "lucide-react";
 
 // The app's sections, shared by the sidebar and the page bar so they always agree.
+
+import { PanelsTopLeft } from "lucide-react";
 
 export type NavItem = {
   href: string;

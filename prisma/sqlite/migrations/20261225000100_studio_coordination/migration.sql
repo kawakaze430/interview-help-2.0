@@ -16,7 +16,7 @@ CREATE TABLE "ProdStudioScope" (
 );
 
 CREATE TABLE "ProdStudioChange" (
-  "seq" INTEGER PRIMARY KEY AUTOINCREMENT,
+  "seq" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
   "tenantId" TEXT NOT NULL,
   "actorId" TEXT NOT NULL,
   "feature" TEXT NOT NULL,
