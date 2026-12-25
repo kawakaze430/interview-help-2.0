@@ -1,12 +1,13 @@
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { afterAll, beforeEach, expect, it } from "vitest";
-import { createTestClient, resetDatabase } from "@/test/db";
+import { createTestClient, resetDatabase, testDatabaseUrl, testsUseSqlite } from "@/test/db";
 import { authenticateAndAuthorize, hashApiKey } from "@/lib/auth/prod-guard";
 import { PrismaResumeTailoringRepository, PrismaUsageLedgerRepository } from "./batch01-repositories";
 import { createSseResponse, TenantResilienceController } from "./batch01-kernel";
 import { studioContext } from "./context";
 import { studioPath } from "./paths";
 import { runStudioRequest } from "./runtime";
+import { ChangeFeed, publishChange } from "./notifications";
 import { workspace } from "./workspace";
 
 const db = createTestClient();
@@ -102,6 +103,8 @@ it("persists the breaker across controllers and rejects requests over the shared
     await runStudioRequest(new NextRequest(url), path, async () => {
       const control = new TenantResilienceController();
       expect(control.consumeRateLimit(scope.tenantId)).toBe(true);
+      expect(() => control.consumeRateLimit("other")).toThrow("scope mismatch");
+      expect(() => control.setDegraded(scope.tenantId, true)).toThrow("context required");
       expect(control.isDegraded(scope.tenantId)).toBe(i === 5);
       control.recordFailure(scope.tenantId);
       return Response.json({});
@@ -116,7 +119,7 @@ it("resumes the metadata stream and closes on deletion", async () => {
   await db.prodStudioChange.create({ data: { ...scope, resourceId, actorId: principal.actorId, action: "DELETE" } });
   const events = (cursor: string) => runStudioRequest(new NextRequest(url + "/abc/stream", {
     headers: { "Last-Event-ID": cursor },
-  }), { ...path, resourceId, stream: true }, async () => createSseResponse([]), db, verify);
+  }), { ...path, resourceId, stream: true }, async () => createSseResponse([]), db, verify, new ChangeFeed(testDatabaseUrl()));
   expect((await events("-1")).status).toBe(400);
   const text = await (await events("0")).text();
   expect(text).toContain("DELETE");
@@ -124,6 +127,8 @@ it("resumes the metadata stream and closes on deletion", async () => {
 }, 10000);
 
 it("rejects conflicting or empty idempotency keys before invoking the feature", async () => {
+  const missing = new NextRequest(url, { method: "POST", body: "{}" });
+  expect((await runStudioRequest(missing, path, create, db, verify)).status).toBe(400);
   for (const headers of [
     { "idempotency-key": "a", "x-idempotency-key": "b" },
     { "idempotency-key": "a,b", "x-idempotency-key": "a,b" },
@@ -158,4 +163,79 @@ it("retains separate authorized update charges without charging a replayed creat
   expect((await runStudioRequest(post(), path, create, db, verify)).status).toBe(200);
   expect(await db.prodUsageLedger.count()).toBe(3);
   expect(await db.prodStudioChange.count()).toBe(3);
+});
+
+it("delivers only committed wakeups and releases listeners on cancellation", async () => {
+  const feed = new ChangeFeed(testDatabaseUrl());
+  const topic = { ...scope, resourceId: "streamed" };
+  const abort = new AbortController();
+  const subscription = await feed.open(topic, abort.signal);
+  const next = subscription.wait();
+  try {
+    if (testsUseSqlite()) {
+      // SQLite reads the durable journal at heartbeat time without a listener.
+      await db.$transaction(tx => publishChange(tx, topic));
+      expect(await next).toBe(true);
+    } else {
+      const event = next.then(ready => ready ? "notified" : "closed");
+      const quiet = () => new Promise<string>(resolve => setTimeout(() => resolve("quiet"), 100));
+      await db.$transaction(tx => publishChange(tx, { ...topic, tenantId: "other" }));
+      await expect(db.$transaction(async tx => {
+        await publishChange(tx, topic);
+        throw new Error("rollback");
+      })).rejects.toThrow("rollback");
+      expect(await Promise.race([event, quiet()])).toBe("quiet");
+      await db.$transaction(tx => publishChange(tx, topic));
+      expect(await Promise.race([event, new Promise(resolve => setTimeout(resolve, 1200))])).toBe("notified");
+    }
+    const pending = subscription.wait();
+    abort.abort();
+    expect(await pending).toBe(false);
+    expect(await subscription.wait()).toBe(false);
+  } finally {
+    subscription.close();
+  }
+}, 10000);
+
+it("stops a stream when the caller loses access before replay", async () => {
+  let first = true;
+  const check = async () => {
+    if (first) {
+      first = false;
+      return verify();
+    }
+    return { ok: false as const, response: new NextResponse(null, { status: 403 }) };
+  };
+  const resourceId = "revoked";
+  const response = await runStudioRequest(new NextRequest(url + "/revoked/stream"), { ...path, resourceId, stream: true },
+    async () => createSseResponse([]), db, check, new ChangeFeed(testDatabaseUrl()));
+  expect(await response.text()).toBe("");
+}, 10000);
+
+it("recovers a unique violation only for a matching committed receipt", async () => {
+  const first = await runStudioRequest(post(), path, create, db, verify);
+  const { id } = await first.json();
+  let calls = 0;
+  const replay = await runStudioRequest(post(), path, async request => {
+    expect(await request.text()).toBe("{}");
+    if (++calls === 1) {
+      // A real unique index failure invalidates this transaction on PostgreSQL.
+      await dbCollision();
+    }
+    return create(request);
+  }, db, verify);
+  async function dbCollision() {
+    await ledger.recordUsage({ tenantId: scope.tenantId, featureCode: scope.feature, resourceId: id,
+      actorId: principal.actorId, unitsConsumed: 3 });
+  }
+  expect(replay.status).toBe(200);
+  expect(calls).toBe(2);
+  const other = new NextRequest(url, { method: "POST", body: "{}", headers: { "idempotency-key": "unrelated" } });
+  const unrelated = await runStudioRequest(other, path, async () => {
+    await dbCollision();
+    return Response.json({});
+  }, db, verify);
+  expect(unrelated.status).toBe(409);
+  expect(await db.prodStudioChange.count()).toBe(1);
+  expect(await db.prodUsageLedger.count()).toBe(1);
 });

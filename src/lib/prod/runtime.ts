@@ -1,6 +1,7 @@
 import "server-only";
 
-import { setTimeout as delay } from "node:timers/promises";
+import { checkWindow } from "./admission";
+import { publishChange, studioFeed, type ChangeFeed } from "./notifications";
 import { NextRequest } from "next/server";
 import type { Prisma } from "@/generated/prisma/client";
 import { authenticateAndAuthorize, type AuthenticatedPrincipal } from "@/lib/auth/prod-guard";
@@ -73,13 +74,15 @@ async function bodyHash(request: Request) {
 
 export async function runStudioRequest(
   request: NextRequest, path: Path, invoke: (req: NextRequest) => Promise<Response>,
-  db = prisma, verify = authorize,
+  db = prisma, verify = authorize, feed = studioFeed,
 ) {
   const auth = await verify(request);
   if (!auth.ok) return auth.response;
   const { tenantId, actorId } = auth.principal;
   const scope = { tenantId, feature: path.feature };
-  if (!await admit(db, scope)) {
+  const admission = await checkWindow(scope);
+  if (admission === "unavailable") return error("LIMITER_UNAVAILABLE", "Cannot verify the request budget.", 503);
+  if (admission === "limited" || (admission === "local-db" && !await admit(db, scope))) {
     return jsonNoStore({ error: { code: "RATE_LIMITED", message: "Retry shortly." } }, 429, { "Retry-After": "1" });
   }
   const { method } = request;
@@ -92,13 +95,13 @@ export async function runStudioRequest(
   const primary = request.headers.get("idempotency-key");
   const alternate = request.headers.get("x-idempotency-key");
   const key = primary ?? alternate;
-  if ((primary !== null && alternate !== null && primary !== alternate) ||
+  if ((create && !key) || (primary !== null && alternate !== null && primary !== alternate) ||
       (key !== null && (!key.trim() || key.length > 200 || key.includes(",")))) {
     return error("INVALID_KEY", "Use one nonempty idempotency key of up to 200 characters.", 400);
   }
   const requestHash = change ? await bodyHash(request) : null;
   if (change && !requestHash) return error("PAYLOAD_TOO_LARGE", "Request exceeds 2 MiB.", 413);
-  const keyHash = create ? sha256Hex(key || ("auto:" + actorId + ":" + requestHash)) : null;
+  const keyHash = create && key ? sha256Hex(key) : null;
   let req = request;
   if (keyHash) {
     const headers = new Headers(request.headers);
@@ -107,18 +110,22 @@ export async function runStudioRequest(
     req = new NextRequest(request, { headers });
   }
 
-  try {
-    const result = await db.$transaction(async tx => {
+  // A uniqueness race can be retried only against a committed, matching receipt.
+  // Retain a separate body because the first handler may have consumed its stream.
+  const retry = keyHash ? req.clone() : null;
+  const run = async (input: NextRequest, replayOnly: boolean) =>
+    db.$transaction(async tx => {
       const state = await lock(tx, scope);
       const receipt = keyHash && await tx.prodStudioChange.findUnique({
         where: { tenantId_feature_keyHash: { ...scope, keyHash } },
       });
+      if (replayOnly && !receipt) throw new Rollback(conflict());
       if (receipt && (receipt.actorId !== actorId || receipt.requestHash !== requestHash)) throw new Rollback(conflict());
       const context: StudioContext = {
         tx, ...scope, actorId, operation: create ? "create" : method + ":" + state.revision,
         degraded: !!state.blockedUntil && state.blockedUntil.getTime() > Date.now(),
       };
-      const response = await studioContext.run(context, () => invoke(req));
+      const response = await studioContext.run(context, () => invoke(input));
       if (!response.ok) throw new Rollback(response);
       if (receipt && context.meteredId) throw new Rollback(conflict());
       if (create && !receipt && !context.meteredId) throw new Error("Missing metered creation");
@@ -126,6 +133,7 @@ export async function runStudioRequest(
         const resourceId = create ? context.meteredId : path.resourceId;
         if (!resourceId || (context.meteredId && context.meteredId !== resourceId)) throw new Error("Invalid resource");
         await tx.prodStudioChange.create({ data: { ...scope, actorId, resourceId, action: method, keyHash, requestHash } });
+        await publishChange(tx, { ...scope, resourceId });
       }
       if (context.failure !== undefined && !context.degraded) await report(tx, scope, context.failure);
       const latest = path.stream && cursor === null ? await tx.prodStudioChange.findFirst({
@@ -133,13 +141,19 @@ export async function runStudioRequest(
       }) : null;
       return { response, seq: latest?.seq ?? Number(cursor) };
     }, { maxWait: 5000, timeout: 15000 });
+  const uniqueViolation = (e: unknown) => e && typeof e === "object" && "code" in e && e.code === "P2002";
+  try {
+    const result = await run(req, false).catch(err => {
+      if (retry && uniqueViolation(err)) return run(new NextRequest(retry), true);
+      throw err;
+    });
     if (path.stream && result.response.headers.get("content-type")?.includes("text/event-stream")) {
-      return subscribe(request, path, auth.principal, result.response, result.seq, db, verify);
+      return subscribe(request, path, auth.principal, result.response, result.seq, db, verify, feed);
     }
     return result.response;
   } catch (err) {
     if (err instanceof Rollback && err.response.status < 500) return err.response;
-    if (err && typeof err === "object" && "code" in err && err.code === "P2002") return conflict();
+    if (uniqueViolation(err)) return conflict();
     await db.$transaction(tx => report(tx, scope, true));
     if (err instanceof Rollback) return err.response;
     throw err;
@@ -149,33 +163,53 @@ export async function runStudioRequest(
 // A bounded connection supports reconnect without holding a database transaction.
 // Replay metadata only. The feature's own GET applies access checks to record contents.
 async function subscribe(request: Request, path: Path, actor: AuthenticatedPrincipal,
-  snapshot: Response, seq: number, db: typeof prisma, verify: typeof authorize) {
+  snapshot: Response, seq: number, db: typeof prisma, verify: typeof authorize, feed: ChangeFeed) {
+  const resourceId = path.resourceId;
+  if (!resourceId) return error("INVALID_STREAM", "Missing resource.", 400);
   const initial = await snapshot.text();
   const encoder = new TextEncoder();
   const stop = new AbortController();
-  const signal = AbortSignal.any([request.signal, stop.signal]);
-  const until = Date.now() + 45_000;
+  const signal = AbortSignal.any([request.signal, stop.signal, AbortSignal.timeout(45_000)]);
+  const scope = { tenantId: actor.tenantId, feature: path.feature, resourceId };
+  const subscription = await feed.open(scope, signal);
   let last = seq;
   return new Response(new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(encoder.encode(initial.replace(/^id: .*$/gm, "id: " + seq)));
     },
     async pull(controller) {
-      if (signal.aborted || Date.now() >= until) return controller.close();
-      await delay(2000, undefined, { signal }).catch(err => { if (!signal.aborted) throw err; });
-      if (signal.aborted) return;
-      const auth = await verify(request);
-      if (!auth.ok || auth.principal.actorId !== actor.actorId || auth.principal.tenantId !== actor.tenantId ||
-          actor.roles.some(role => !auth.principal.roles.includes(role))) return controller.close();
-      const rows = await db.prodStudioChange.findMany({
-        where: { tenantId: actor.tenantId, feature: path.feature, resourceId: path.resourceId, seq: { gt: last } },
-        select: { seq: true, action: true, resourceId: true, createdAt: true }, orderBy: { seq: "asc" }, take: 50,
-      });
-      if (!rows.length) controller.enqueue(encoder.encode(": keep-alive\n\n"));
-      for (const row of rows) {
-        last = row.seq;
-        controller.enqueue(encoder.encode("id: " + last + "\nevent: change\ndata: " + JSON.stringify(row) + "\n\n"));
-        if (row.action === "DELETE") return controller.close();
+      try {
+        if (!await subscription.wait() || signal.aborted) {
+          if (!stop.signal.aborted) controller.close();
+          return;
+        }
+        const auth = await verify(request);
+        if (!auth.ok || auth.principal.actorId !== actor.actorId || auth.principal.tenantId !== actor.tenantId ||
+            actor.roles.some(role => !auth.principal.roles.includes(role))) {
+          subscription.close();
+          if (!stop.signal.aborted) controller.close();
+          return;
+        }
+        const rows = await db.prodStudioChange.findMany({
+          where: { ...scope, seq: { gt: last } },
+          select: { seq: true, action: true, resourceId: true, createdAt: true }, orderBy: { seq: "asc" }, take: 50,
+        });
+        if (signal.aborted) {
+          if (!stop.signal.aborted) controller.close();
+          return;
+        }
+        if (!rows.length) controller.enqueue(encoder.encode(": keep-alive\n\n"));
+        for (const row of rows) {
+          last = row.seq;
+          controller.enqueue(encoder.encode("id: " + last + "\nevent: change\ndata: " + JSON.stringify(row) + "\n\n"));
+          if (row.action === "DELETE") {
+            subscription.close();
+            return controller.close();
+          }
+        }
+      } catch (cause) {
+        subscription.close();
+        throw cause;
       }
     },
     cancel() { stop.abort(); },
