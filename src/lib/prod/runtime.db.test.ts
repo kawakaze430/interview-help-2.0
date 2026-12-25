@@ -122,3 +122,40 @@ it("resumes the metadata stream and closes on deletion", async () => {
   expect(text).toContain("DELETE");
   expect(text).not.toContain("actorId");
 }, 10000);
+
+it("rejects conflicting or empty idempotency keys before invoking the feature", async () => {
+  for (const headers of [
+    { "idempotency-key": "a", "x-idempotency-key": "b" },
+    { "idempotency-key": "a,b", "x-idempotency-key": "a,b" },
+    { "idempotency-key": "", "x-idempotency-key": "" },
+  ]) {
+    const request = new NextRequest(url, { method: "POST", headers, body: "{}" });
+    expect((await runStudioRequest(request, path, create, db, verify)).status).toBe(400);
+  }
+  expect(await db.prodUsageLedger.count()).toBe(0);
+  expect(await db.prodStudioChange.count()).toBe(0);
+});
+
+it("retains separate authorized update charges without charging a replayed create", async () => {
+  const first = await runStudioRequest(post(), path, create, db, verify);
+  const { id } = await first.json();
+  for (const version of [1, 2]) {
+    const req = new NextRequest(url + "/" + id, { method: "PATCH", body: JSON.stringify({ version }) });
+    const response = await runStudioRequest(req, { ...path, resourceId: id }, async () => {
+      const row = await dbRecord(version);
+      if (!row) return new Response(null, { status: 409 });
+      await ledger.recordUsage({ tenantId: scope.tenantId, featureCode: scope.feature, resourceId: id, actorId: principal.actorId, unitsConsumed: 1 });
+      return Response.json(row);
+    }, db, verify);
+    expect(response.status).toBe(200);
+  }
+  async function dbRecord(expectedVersion: number) {
+    return repo.updateWithVersion({
+      tenantId: principal.tenantId, id, expectedVersion, status: "UPDATED",
+      payloadHash: "changed", payloadJson: {}, resultJson: {}, auditChecksum: "next", degradedFallbackUsed: false,
+    });
+  }
+  expect((await runStudioRequest(post(), path, create, db, verify)).status).toBe(200);
+  expect(await db.prodUsageLedger.count()).toBe(3);
+  expect(await db.prodStudioChange.count()).toBe(3);
+});

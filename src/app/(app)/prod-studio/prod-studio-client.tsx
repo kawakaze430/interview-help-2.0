@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { z } from "zod";
 
 export type FeatureKey = "f01" | "f02" | "f03" | "f04" | "f05" | "f06" | "f07" | "f08" | "f09" | "f10" | "f11" | "f12" | "f13" | "f14" | "f15" | "f16" | "f17" | "f18" | "f19" | "f20" | "f21" | "f22" | "f23" | "f24" | "f25" | "f26" | "f27" | "f28" | "f29" | "f30" | "f31" | "f32" | "f33" | "f34" | "f35" | "f36" | "f37" | "f38" | "f39" | "f40" | "f41" | "f42" | "f43" | "f44" | "f45" | "f46" | "f47" | "f48" | "f49" | "f50" | "f51" | "f52" | "f53" | "f54" | "f55" | "f56" | "f57" | "f58" | "f59" | "f60" | "f61" | "f62" | "f63" | "f64" | "f65" | "f66" | "f67" | "f68" | "f69" | "f70" | "f71" | "f72" | "f73" | "f74" | "f75" | "f76" | "f77" | "f78" | "f79" | "f80";
 
@@ -575,20 +576,23 @@ export const BATCH01_TABS: readonly FeatureTab[] = [
   },
 ];
 
-export interface ProdRecord {
-  readonly id: string;
-  readonly status: string;
-  readonly version: number;
-  readonly auditChecksum: string;
-  readonly degradedFallbackUsed?: boolean;
-}
-
-interface ListResponse {
-  readonly feature: string;
-  readonly degraded: boolean;
-  readonly usageUnitsTotal: number;
-  readonly items: ProdRecord[];
-}
+// Some early feature heads return a count and an optional meta.featureCode.
+// Validate the fields used for mutations before interpolating a record ID into a URL.
+const studioRecord = z.object({
+  id: z.string().regex(/^[\w-]{1,128}$/),
+  status: z.string(),
+  version: z.number().int().nonnegative(),
+  auditChecksum: z.string().optional(),
+  degradedFallbackUsed: z.boolean().optional(),
+});
+export type ProdRecord = z.infer<typeof studioRecord>;
+const studioList = z.object({
+  feature: z.string().optional(),
+  meta: z.object({ featureCode: z.string().optional() }).optional(),
+  degraded: z.boolean().optional(),
+  usageUnitsTotal: z.number().nonnegative().optional(),
+  items: z.array(studioRecord),
+});
 
 function buildCreatePayload(tab: FeatureKey, primaryText: string): Record<string, unknown> {
   switch (tab) {
@@ -1343,7 +1347,7 @@ export function ProdStudioClient() {
   const [primaryInput, setPrimaryInput] = useState(BATCH01_TABS[0].defaultTitle);
   const [items, setItems] = useState<ProdRecord[]>([]);
   const [degraded, setDegraded] = useState(false);
-  const [usageUnits, setUsageUnits] = useState(0);
+  const [usageUnits, setUsageUnits] = useState<number>();
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
@@ -1353,44 +1357,26 @@ export function ProdStudioClient() {
 
   const activeTab = BATCH01_TABS.find((t) => t.key === activeKey) ?? BATCH01_TABS[0];
 
-  const loadRecords = useCallback(async (tab: FeatureTab) => {
+  const [refresh, setRefresh] = useState(0);
+
+  function reloadRecords() {
     setLoading(true);
     setErrorMessage(null);
-    try {
-      const response = await fetch(tab.endpoint, {
-        method: "GET",
-        credentials: "same-origin",
-        headers: { Accept: "application/json" },
-      });
-      if (!response.ok) {
-        const errBody = (await response.json().catch(() => null)) as {
-          error?: { message?: string };
-        } | null;
-        throw new Error(errBody?.error?.message ?? `Request failed (${response.status})`);
-      }
-      const data = (await response.json()) as ListResponse;
-      setItems(data.items ?? []);
-      setDegraded(Boolean(data.degraded));
-      setUsageUnits(data.usageUnitsTotal ?? 0);
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Failed to load records.");
-      setItems([]);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    setRefresh(value => value + 1);
+  }
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     async function syncTab() {
       try {
         const response = await fetch(activeTab.endpoint, {
+          signal: controller.signal,
+          cache: "no-store",
           method: "GET",
           credentials: "same-origin",
           headers: { Accept: "application/json" },
         });
-        if (response.status === 404 && !cancelled) {
-          setUnavailable(true);
+        if (response.status === 404) {
           throw new Error(activeTab.code + " is not installed on this deployment.");
         }
         if (!response.ok) {
@@ -1399,16 +1385,24 @@ export function ProdStudioClient() {
           } | null;
           throw new Error(errBody?.error?.message ?? `Request failed (${response.status})`);
         }
-        const data = (await response.json()) as ListResponse;
-        if (!cancelled) {
-          setItems(data.items ?? []);
+        const result = studioList.safeParse(await response.json());
+        if (!result.success || [result.data.feature, result.data.meta?.featureCode].some(code => code !== undefined && code !== activeTab.code)) {
+          throw new Error("Unexpected response for " + activeTab.code + ".");
+        }
+        if (!controller.signal.aborted) {
+          const data = result.data;
+          setUnavailable(false);
+          setItems(data.items);
           setDegraded(Boolean(data.degraded));
-          setUsageUnits(data.usageUnitsTotal ?? 0);
+          setUsageUnits(data.usageUnitsTotal);
           setErrorMessage(null);
           setLoading(false);
         }
       } catch (err) {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
+          setUnavailable(true);
+          setDegraded(false);
+          setUsageUnits(undefined);
           setErrorMessage(err instanceof Error ? err.message : "Failed to load records.");
           setItems([]);
           setLoading(false);
@@ -1417,9 +1411,9 @@ export function ProdStudioClient() {
     }
     void syncTab();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [activeTab]);
+  }, [activeTab, refresh]);
 
   function handleSelectTab(tab: FeatureTab) {
     if (tab.key === activeKey || submitting) return;
@@ -1427,7 +1421,7 @@ export function ProdStudioClient() {
     setLoading(true);
     setUnavailable(false);
     setItems([]);
-    setUsageUnits(0);
+    setUsageUnits(undefined);
     setDegraded(false);
     setErrorMessage(null);
     setActiveKey(tab.key);
@@ -1437,6 +1431,7 @@ export function ProdStudioClient() {
 
   async function handleCreate(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (loading || unavailable || submitting) return;
     if (!primaryInput.trim()) {
       setErrorMessage("Please enter a value before submitting.");
       return;
@@ -1466,7 +1461,7 @@ export function ProdStudioClient() {
       }
       pending.current = null;
       setStatusMessage(`${activeTab.code} record created.`);
-      await loadRecords(activeTab);
+      reloadRecords();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Create request failed.");
     } finally {
@@ -1492,7 +1487,7 @@ export function ProdStudioClient() {
         throw new Error(errBody?.error?.message ?? `Update failed (${response.status})`);
       }
       setStatusMessage(`Updated ${record.id} to v${record.version + 1}.`);
-      await loadRecords(activeTab);
+      reloadRecords();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Update failed.");
     } finally {
@@ -1516,7 +1511,7 @@ export function ProdStudioClient() {
         throw new Error(errBody?.error?.message ?? `Delete failed (${response.status})`);
       }
       setStatusMessage(`Archived ${record.id} (usage ledger preserved).`);
-      await loadRecords(activeTab);
+      reloadRecords();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Delete failed.");
     } finally {
@@ -1536,12 +1531,12 @@ export function ProdStudioClient() {
         <div className="flex items-center gap-3 text-sm">
           <span
             role="status"
-            className={degraded ? "rounded bg-amber-100 px-2 py-1 text-amber-900" : "rounded bg-emerald-100 px-2 py-1 text-emerald-900"}
+            className={loading || unavailable || degraded ? "rounded bg-amber-100 px-2 py-1 text-amber-900" : "rounded bg-emerald-100 px-2 py-1 text-emerald-900"}
           >
-            {degraded ? "Degraded Fallback Active" : "Healthy"}
+            {loading ? "Checking…" : unavailable ? "Unavailable" : degraded ? "Degraded Fallback Active" : "Healthy"}
           </span>
           <span className="rounded bg-neutral-100 px-2 py-1 text-neutral-800">
-            Usage Units: {usageUnits}
+            Usage Units: {loading || unavailable ? "—" : usageUnits ?? "Unreported"}
           </span>
         </div>
       </header>
@@ -1570,7 +1565,10 @@ export function ProdStudioClient() {
 
       {errorMessage ? (
         <div role="alert" className="rounded border border-red-300 bg-red-50 p-3 text-sm text-red-800">
-          {errorMessage}
+          {errorMessage}{" "}
+          <button type="button" className="underline" disabled={loading || submitting} onClick={reloadRecords}>
+            Refresh records
+          </button>
         </div>
       ) : null}
 

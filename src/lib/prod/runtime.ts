@@ -89,8 +89,13 @@ export async function runStudioRequest(
   if (path.stream && cursor !== null && (!/^\d{1,10}$/.test(cursor) || Number(cursor) > 2147483647)) {
     return error("INVALID_CURSOR", "Invalid stream cursor.", 400);
   }
-  const key = request.headers.get("idempotency-key") || request.headers.get("x-idempotency-key");
-  if (key && (key.length > 200 || key.includes(","))) return error("INVALID_KEY", "Invalid idempotency key.", 400);
+  const primary = request.headers.get("idempotency-key");
+  const alternate = request.headers.get("x-idempotency-key");
+  const key = primary ?? alternate;
+  if ((primary !== null && alternate !== null && primary !== alternate) ||
+      (key !== null && (!key.trim() || key.length > 200 || key.includes(",")))) {
+    return error("INVALID_KEY", "Use one nonempty idempotency key of up to 200 characters.", 400);
+  }
   const requestHash = change ? await bodyHash(request) : null;
   if (change && !requestHash) return error("PAYLOAD_TOO_LARGE", "Request exceeds 2 MiB.", 413);
   const keyHash = create ? sha256Hex(key || ("auto:" + actorId + ":" + requestHash)) : null;
