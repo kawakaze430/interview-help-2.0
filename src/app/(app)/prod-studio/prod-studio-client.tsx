@@ -383,6 +383,7 @@ export const BATCH01_TABS: readonly FeatureTab[] = [
   },
   {
     key: "f53",
+    page: "/prod-studio/exec-ambiguity-drill",
     code: "R06-F53",
     label: "Exec Ambiguity Drill",
     endpoint: "/api/v2/prod/exec-ambiguity-drill",

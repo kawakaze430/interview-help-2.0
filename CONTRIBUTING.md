@@ -2,6 +2,8 @@
 
 Thanks for wanting to help. Bugs and ideas go in the issue forms; this page is about pull requests. How to set Interview Help 2.0 up and run its checks is in [DEVELOPMENT.md](DEVELOPMENT.md).
 
+For Studio features, follow the [worked example of a practice workflow](docs/engineering/practice-workflows.md). It traces a candidate’s saved revision through the UI, API, database and tests.
+
 Please read the four rules below before you start. I'll close a pull request that doesn't follow them, however much work went into it.
 
 ## 1. For a new feature, open an issue first
