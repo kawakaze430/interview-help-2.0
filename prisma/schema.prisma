@@ -1397,3 +1397,2002 @@ model NotificationDelivery {
   @@index([status, nextAt])
   @@index([createdAt])
 }
+
+/// Active tenant membership binding an authenticated session or actor to tenant-scoped roles.
+model ProdTenantMembership {
+  id        String   @id @default(cuid())
+  tenantId  String
+  actorId   String
+  roles     Json     @default("[]")
+  status    String   @default("active")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, actorId])
+  @@index([tenantId, status])
+}
+
+/// Server-side API key record indexed strictly by SHA-256 lookupHash (raw key never stored).
+model ProdApiKey {
+  id         String    @id @default(cuid())
+  tenantId   String
+  actorId    String
+  label      String
+  keyPrefix  String
+  lookupHash String    @unique
+  roles      Json      @default("[]")
+  revokedAt  DateTime?
+  expiresAt  DateTime?
+  lastUsedAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@index([tenantId, revokedAt])
+}
+
+/// Immutable append-only quota/usage ledger (DELETE on domain records never refunds consumed units).
+model ProdUsageLedger {
+  id            String   @id @default(cuid())
+  tenantId      String
+  featureCode   String
+  resourceId    String
+  actorId       String
+  unitsConsumed Int
+  operation     String?
+  createdAt     DateTime @default(now())
+
+  @@index([tenantId, featureCode, createdAt])
+  @@index([tenantId, resourceId])
+  @@unique([tenantId, featureCode, resourceId, operation], map: "prod_metered_resource")
+}
+
+/// R06-F01: Evidence-Anchored Resume Tailoring persistent state record.
+model ProdResumeTailoringRun {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("COMPLETED")
+  version              Int       @default(1)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_core_f01_state_f01")
+}
+
+/// R06-F02: Multi-Factor ATS Fit Scorer persistent state record.
+model ProdAtsFitScoreRun {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("COMPLETED")
+  version              Int       @default(1)
+  overallScore         Int
+  cacheHit             Boolean   @default(false)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_core_f02_state_f02")
+}
+
+/// R06-F03: Gmail Auto-Stage Classifier persistent state record.
+model ProdGmailStageSync {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("COMPLETED")
+  version              Int       @default(1)
+  stage                String
+  lamportClock         Int       @default(1)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_core_f03_state_f03")
+}
+
+/// R06-F04: Total Comp & Equity Offer Modeler persistent state record.
+model ProdOfferModelRun {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("COMPLETED")
+  version              Int       @default(1)
+  totalCompAnnual      Int
+  confidenceScore      Int
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_core_f04_state_f04")
+}
+
+/// R06-F05: Company & Interviewer Dossiers persistent state record.
+model ProdCompanyDossier {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("COMPLETED")
+  version              Int       @default(1)
+  companySlug          String
+  policyVerified       Boolean   @default(true)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_core_f05_state_f05")
+}
+
+/// R06-F06: Browser Job Clipper Extension persistent state record.
+model ProdJobClipperQuery {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("COMPLETED")
+  version              Int       @default(1)
+  sourceDomain         String
+  estimatedMemoryMb    Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "f06_tenant_idempotency_key")
+  @@index([tenantId, deletedAt, createdAt], map: "f06_tenant_deleted_created_idx")
+  @@map("interview_help_2_0_core_f06_state_f06")
+}
+
+/// R06-F07: Application Funnel Analytics persistent state record.
+model ProdFunnelAnalyticsRun {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("COMPLETED")
+  version              Int       @default(1)
+  conversionRateBps    Int       @default(0)
+  scheduledTriggers    Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "f07_tenant_idempotency_key")
+  @@index([tenantId, deletedAt, createdAt], map: "f07_tenant_deleted_created_idx")
+  @@map("interview_help_2_0_core_f07_state_f07")
+}
+
+/// R06-F08: Coach Collaborative Review Mode persistent state record.
+model ProdCoachReviewSession {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("COMPLETED")
+  version              Int       @default(1)
+  abiVersion           String
+  isolateQuotaMs       Int       @default(20)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "f08_tenant_idempotency_key")
+  @@index([tenantId, deletedAt, createdAt], map: "f08_tenant_deleted_created_idx")
+  @@map("interview_help_2_0_core_f08_state_f08")
+}
+
+/// R06-F09: R22 Authzed ReBAC & Tenant Isolation persistent state record.
+model ProdRebacIncident {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("COMPLETED")
+  version              Int       @default(1)
+  decision             String
+  zedToken             String
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "f09_tenant_idempotency_key")
+  @@index([tenantId, deletedAt, createdAt], map: "f09_tenant_deleted_created_idx")
+  @@map("interview_help_2_0_reliability_incidents_f09")
+}
+
+/// R06-F10: R38 Unified AI Router & DLP Guardrails persistent state record.
+model ProdAiRoutingTrace {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("COMPLETED")
+  version              Int       @default(1)
+  selectedModel        String
+  dlpRedactionsCount   Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "f10_tenant_idempotency_key")
+  @@index([tenantId, deletedAt, createdAt], map: "f10_tenant_deleted_created_idx")
+  @@map("interview_help_2_0_ai_routing_traces_f10")
+}
+
+/// R06-F11: R07 Telemetry, Error & Usage Metering Hook persistent state record.
+model ProdTelemetrySloWindow {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("COMPLETED")
+  version              Int       @default(1)
+  serviceName          String
+  retainedTraceCount   Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "f11_tenant_idempotency_key")
+  @@index([tenantId, deletedAt, createdAt], map: "f11_tenant_deleted_created_idx")
+  @@map("interview_help_2_0_telemetry_slo_windows_f11")
+}
+
+/// R06-F12: Typed MCP Server & Tool-Schema Contract persistent state record.
+model ProdMcpToolInvocation {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("COMPLETED")
+  version              Int       @default(1)
+  toolName             String
+  approvalStatus       String    @default("APPROVED")
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "f12_tenant_idempotency_key")
+  @@index([tenantId, deletedAt, createdAt], map: "f12_tenant_deleted_created_idx")
+  @@map("interview_help_2_0_mcp_tool_invocations_f12")
+}
+
+/// R06-F13: R03 CloudEvents & Durable Workflow Bridge persistent state record.
+model ProdCloudEventOutbox {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("COMPLETED")
+  version              Int       @default(1)
+  eventType            String
+  dispatchAttempt      Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "f13_tenant_idempotency_key")
+  @@index([tenantId, deletedAt, createdAt], map: "f13_tenant_deleted_created_idx")
+  @@map("interview_help_2_0_cloudevents_outbox_f13")
+}
+
+/// R06-F14: R24 Hybrid Lexical-Vector Search Adapter persistent state record.
+model ProdSearchSyncCheckpoint {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("COMPLETED")
+  version              Int       @default(1)
+  indexName            String
+  fusedHitCount        Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "f14_tenant_idempotency_key")
+  @@index([tenantId, deletedAt, createdAt], map: "f14_tenant_deleted_created_idx")
+  @@map("interview_help_2_0_search_sync_checkpoints_f14")
+}
+
+/// R06-F15: Automated Contract, Load & Regression CI Suite persistent state record.
+model ProdCiQualitySnapshot {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("COMPLETED")
+  version              Int       @default(1)
+  pipelineId           String
+  driftCount           Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "f15_tenant_idempotency_key")
+  @@index([tenantId, deletedAt, createdAt], map: "f15_tenant_deleted_created_idx")
+  @@map("interview_help_2_0_ci_quality_snapshots_f15")
+}
+
+/// R06-F16: Frozen v1.0 OpenAPI/gRPC & Typed Client SDKs persistent state record.
+model ProdApiKeyGrant {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("ACTIVE")
+  version              Int       @default(1)
+  grantScope           String
+  contractVersion      String
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_api_key_grants_f16")
+}
+
+/// R06-F17: Postgres/Object-Store Partitioning & Backup persistent state record.
+model ProdStoragePartitionCatalog {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("READY")
+  version              Int       @default(1)
+  partitionKey         String
+  retentionDays        Int       @default(90)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_storage_partition_catalog_f17")
+}
+
+/// R06-F18: R08 Zero-Knowledge E2EE Sensitive Vault Mode persistent state record.
+model ProdSecurityAuditLedger {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("SEALED")
+  version              Int       @default(1)
+  vaultResourceId      String
+  decisionEffect       String
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_security_audit_ledger_f18")
+}
+
+/// R06-F19: Zero-Friction Importer & Interactive Templates persistent state record.
+model ProdOnboardingProgress {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("IN_PROGRESS")
+  version              Int       @default(1)
+  templateSlug         String
+  completionPercent    Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_onboarding_progress_f19")
+}
+
+/// R06-F20: Stripe/Usage Metering & Self-Serve Billing persistent state record.
+model ProdBillingEntitlement {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("ACTIVE")
+  version              Int       @default(1)
+  planTier             String
+  meteredUnits         Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_billing_entitlements_f20")
+}
+
+/// R06-F21: Edge Caching, Streaming & Latency Optimization persistent state record.
+model ProdPerfBenchmarkRun {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("COMPLETED")
+  version              Int       @default(1)
+  cacheNamespace       String
+  latencyReductionPct  Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_perf_benchmark_runs_f21")
+}
+
+/// R06-F22: R11 CRDT Multiplayer Co-Editing & Presence persistent state record.
+model ProdCollabCrdtSnapshot {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("SYNCED")
+  version              Int       @default(1)
+  documentId           String
+  lamportClock         Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_collab_crdt_snapshots_f22")
+}
+
+/// R06-F23: R37 Embedded Analytics & Executive Dashboards persistent state record.
+model ProdReportSchedule {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("ACTIVE")
+  version              Int       @default(1)
+  dashboardId          String
+  tokenTtlSeconds      Int       @default(300)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_report_schedules_f23")
+}
+
+/// R06-F24: R01 Deterministic PDF & Branded Report Export persistent state record.
+model ProdDocumentExportJob {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("RENDERED")
+  version              Int       @default(1)
+  templateKey          String
+  pageCount            Int       @default(1)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_document_export_jobs_f24")
+}
+
+/// R06-F25: R16 Feature Flags & Controlled Rollout SDK persistent state record.
+model ProdExperimentAssignment {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("ASSIGNED")
+  version              Int       @default(1)
+  flagKey              String
+  assignedVariant      String
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_experiment_assignments_f25")
+}
+
+/// R06-F26: R25 Branded Email Edge & Inbound Reply Pipe persistent state record.
+model ProdCommsDeliveryLog {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("ENQUEUED")
+  version              Int       @default(1)
+  senderDomain         String
+  recipientCount       Int       @default(1)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_comms_delivery_log_f26")
+}
+
+/// R06-F27: SSO (SAML/OIDC), SCIM & Immutable Audit Log persistent state record.
+model ProdEnterpriseScimSync {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("SYNCED")
+  version              Int       @default(1)
+  idpProtocol          String
+  syncedTupleCount     Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_enterprise_scim_sync_f27")
+}
+
+/// R06-F28: R42 LightRAG Multi-Hop Context Enrichment persistent state record.
+model ProdGraphSyncEntity {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("ENRICHED")
+  version              Int       @default(1)
+  graphNamespace       String
+  hopCount             Int       @default(2)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_graph_sync_entities_f28")
+}
+
+/// R06-F29: R02 Multilingual TTS & R10 Voice Command Mode persistent state record.
+model ProdAudioMediaSession {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("STREAMING")
+  version              Int       @default(1)
+  localeCode           String
+  ttfaMs               Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_audio_media_sessions_f29")
+}
+
+/// R06-F30: R34 Neural OCR & R43 Attachment Ingestion persistent state record.
+model ProdOcrExtractionJob {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("EXTRACTED")
+  version              Int       @default(1)
+  ocrEngine            String
+  pageCount            Int       @default(1)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_ocr_extraction_jobs_f30")
+}
+
+/// R06-F31: Air-Gapped Sovereign Docker/Helm Bundle persistent state record.
+model ProdDeploymentReleaseMeta {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("RECONCILED")
+  version              Int       @default(1)
+  chartVersion         String
+  replicaCount         Int       @default(3)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_deployment_release_meta_f31")
+}
+
+/// R06-F32: Sandboxed Plugin & Marketplace Hook Runtime persistent state record.
+model ProdInstalledExtension {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("INSTALLED")
+  version              Int       @default(1)
+  pluginSlug           String
+  capabilityCount      Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_installed_extensions_f32")
+}
+
+/// R06-F33: Full i18n, RTL & Regional Compliance Pack persistent state record.
+model ProdI18nOverrideBundle {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("COMPILED")
+  version              Int       @default(1)
+  localeCode           String
+  gzipBytes            Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_i18n_override_bundles_f33")
+}
+
+/// R06-F34: Offline-First Responsive PWA & Push Alerts persistent state record.
+model ProdMobileSyncCursor {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("SYNCED")
+  version              Int       @default(1)
+  deviceId             String
+  pendingMutations     Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_mobile_sync_cursors_f34")
+}
+
+/// R06-F35: Self-Optimizing Autonomous Domain Agent v2 persistent state record.
+model ProdAutonomousAgentRun {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("EXECUTED")
+  version              Int       @default(1)
+  agentProfile         String
+  stepBudget           Int       @default(8)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_autonomous_agent_runs_f35")
+}
+
+/// R06-F36: Active-Active Multi-Region Geo-Replication persistent state record.
+model ProdRegionalShardDirectory {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("ACTIVE")
+  version              Int       @default(1)
+  homeRegion           String
+  replicaRegionsCount  Int       @default(2)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_regional_shard_directory_f36")
+}
+
+/// R06-F37: Cross-Org Federated Sharing & Data Marketplace persistent state record.
+model ProdEcosystemFederationLink {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("NEGOTIATED")
+  version              Int       @default(1)
+  partnerOrgId         String
+  negotiatedCapCount   Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_ecosystem_federation_links_f37")
+}
+
+/// R06-F38: Standalone Web Application session bootstrap persistent state record.
+model ProdWebWorkspaceSession {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("BOOTSTRAPPED")
+  version              Int       @default(1)
+  workspaceSlug        String
+  activeRoute          String
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_web_workspace_sessions_f38")
+}
+
+/// R06-F39: Standalone Desktop Application sync state persistent record.
+model ProdDesktopSyncState {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("SYNCED")
+  version              Int       @default(1)
+  deviceId             String
+  lastSeq              Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_desktop_sync_state_f39")
+}
+
+/// R06-F40: Final Platform Integration (P7 VitaTalent & Health Cloud) binding record.
+model ProdPlatformIntegrationBinding {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("BOUND")
+  version              Int       @default(1)
+  platformId           String
+  bindingStatus        String    @default("ACTIVE")
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_platform_integration_bindings_f40")
+}
+
+/// R06-F41: Cognitive-Load & Pacing Overlay persistent state record.
+model ProdPacingOverlaySession {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("ANALYZED")
+  version              Int       @default(1)
+  wpm                  Int       @default(0)
+  monologueAlertCount  Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_pacing_overlay_sessions_f41")
+}
+
+/// R06-F42: Whiteboard Architecture Drill Studio persistent state record.
+model ProdWhiteboardDrillSession {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("CRITIQUED")
+  version              Int       @default(1)
+  templateSlug         String
+  bottleneckCount      Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_whiteboard_drill_sessions_f42")
+}
+
+/// R06-F43: Code "Think-Aloud" Clarity Coach persistent state record.
+model ProdCodeThinkAloudSession {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("SCORED")
+  version              Int       @default(1)
+  language             String
+  alignmentScorePct    Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_code_think_aloud_sessions_f43")
+}
+
+/// R06-F44: Consent-Transparent Disclosure Mode persistent audit record.
+model ProdConsentDisclosureLog {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("DISCLOSED")
+  version              Int       @default(1)
+  policyMode           String
+  covertHooksBlocked   Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_consent_disclosure_logs_f44")
+}
+
+/// R06-F45: Multi-Round Loop Narrative Threader persistent state record.
+model ProdLoopNarrativeSession {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("THREADED")
+  version              Int       @default(1)
+  loopKey              String
+  duplicateWarningCnt  Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_loop_narrative_sessions_f45")
+}
+
+/// R06-F46: Company Eng-Blog & 10-K Dossier persistent state record.
+model ProdCompanyIntelDossier {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("COMPILED")
+  version              Int       @default(1)
+  companyTicker        String
+  citedClaimsCount     Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_company_intel_dossiers_f46")
+}
+
+/// R06-F47: Stress-Inoculation Interrupter Sim persistent state record.
+model ProdStressInterrupterSim {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("SIMULATED")
+  version              Int       @default(1)
+  toneProfile          String
+  interruptionCount    Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_stress_interrupter_sims_f47")
+}
+
+/// R06-F48: Accent Clarity & Prosody Trainer persistent state record.
+model ProdAccentClaritySession {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("COACHED")
+  version              Int       @default(1)
+  flaggedTermsCount    Int       @default(0)
+  clarityScorePct      Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_accent_clarity_sessions_f48")
+}
+
+/// R06-F49: Multi-Persona Panel Simulator persistent state record.
+model ProdMultiPersonaPanelSession {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("ACTIVE")
+  version              Int       @default(1)
+  panelistCount        Int       @default(3)
+  crossProbeCount      Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_multi_persona_panel_sessions_f49")
+}
+
+/// R06-F50: Post-Interview 2-Min Memory Dump persistent state record.
+model ProdPostInterviewMemoryDump {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("EXTRACTED")
+  version              Int       @default(1)
+  extractedQuestions   Int       @default(0)
+  identifiedGaps       Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_post_interview_memory_dumps_f50")
+}
+
+/// R06-F51: Take-Home Repo & README Reviewer persistent state record.
+model ProdTakeHomeRepoReview {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("REVIEWED")
+  version              Int       @default(1)
+  repoName             String
+  defenseQuestionCount Int       @default(10)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_take_home_repo_reviews_f51")
+}
+
+/// R06-F52: Live Story Anti-Repetition Guard persistent state record.
+model ProdStoryAntiRepetitionGuard {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("CLEAR")
+  version              Int       @default(1)
+  maxCosinePct         Int       @default(0)
+  nudgeTriggered       Boolean   @default(false)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_story_anti_repetition_guards_f52")
+}
+
+/// R06-F53: Staff/Exec Ambiguity Probe Drills persistent state record.
+model ProdExecAmbiguityDrill {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("SCORED")
+  version              Int       @default(1)
+  levelBand            String
+  overallScorePct      Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_exec_ambiguity_drills_f53")
+}
+
+/// R06-F54: Offer & Comp Negotiation Roleplay persistent state record.
+model ProdCompNegotiationRoleplay {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("ACTIVE")
+  version              Int       @default(1)
+  scenarioCount        Int       @default(5)
+  targetTotalCompUsd   Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_comp_negotiation_roleplays_f54")
+}
+
+/// R06-F55: Blind Peer-Swap Mock Exchange persistent state record.
+model ProdBlindPeerSwapMatch {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("MATCHED")
+  version              Int       @default(1)
+  blindAlias           String
+  levelBand            String
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_blind_peer_swap_matches_f55")
+}
+
+/// R06-F56: Spaced-Repetition Weak-Spot Scheduler persistent state record.
+model ProdWeakSpotSchedule {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("SCHEDULED")
+  version              Int       @default(1)
+  autoRequeuedCount    Int       @default(0)
+  totalDrillsCount     Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_weak_spot_schedules_f56")
+}
+
+/// R06-F57: Domain Case-Study Sim (PM/Med/Consult) persistent state record.
+model ProdDomainCaseStudySim {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("ACTIVE")
+  version              Int       @default(1)
+  verticalPack         String
+  packCatalogCount     Int       @default(15)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_domain_case_study_sims_f57")
+}
+
+/// R06-F58: Pre-Call Anxiety & Grounding Mode persistent state record.
+model ProdPreCallGroundingSession {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("GROUNDED")
+  version              Int       @default(1)
+  durationSec          Int       @default(90)
+  calmReadinessPct     Int       @default(100)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_pre_call_grounding_sessions_f58")
+}
+
+/// R06-F59: Personal Project Knowledge Graph persistent state record.
+model ProdProjectKnowledgeGraph {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("INDEXED")
+  version              Int       @default(1)
+  nodeCount            Int       @default(0)
+  twoHopMatchesCount   Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_project_knowledge_graphs_f59")
+}
+
+/// R06-F60: Cross-Functional Jargon Translator persistent state record.
+model ProdJargonTranslatorDrill {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("SCORED")
+  version              Int       @default(1)
+  audiencePersona      String
+  clarityScore1To5     Int       @default(3)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_jargon_translator_drills_f60")
+}
+
+/// R06-F61: Offline Air-Gapped Commute Audio Drills persistent state record.
+model ProdOfflineCommuteDrill {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("SYNCED")
+  version              Int       @default(1)
+  durationMin          Int       @default(30)
+  queuedPromptsCount   Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_offline_commute_drills_f61")
+}
+
+/// R06-F62: Contextual Thank-You & Follow-Up Drafter persistent state record.
+model ProdThankYouFollowUpDraft {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("DRAFTED")
+  version              Int       @default(1)
+  clicheCount          Int       @default(0)
+  lineCount            Int       @default(3)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_thank_you_followup_drafts_f62")
+}
+
+/// R06-F63: "Grill Me on My Code" GitHub Mode persistent state record.
+model ProdCodeGrillSession {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("READY")
+  version              Int       @default(1)
+  repoName             String
+  questionCount        Int       @default(15)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_code_grill_sessions_f63")
+}
+
+/// R06-F64: Pipeline Leverage & Offer-Deadline Planner persistent state record.
+model ProdPipelineLeveragePlan {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("PLANNED")
+  version              Int       @default(1)
+  activeLoopsCount     Int       @default(0)
+  collisionCount       Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_pipeline_leverage_plans_f64")
+}
+
+/// R06-F65: Behavioral Red-Flag & Blame Detector persistent state record.
+model ProdBehavioralRedFlagAudit {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("ANALYZED")
+  version              Int       @default(1)
+  flaggedCount         Int       @default(0)
+  iToWeRatioPct        Int       @default(50)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_behavioral_red_flag_audits_f65")
+}
+
+/// R06-F66: Local On-Device Eye-Contact & Framing Coach persistent state record.
+model ProdEyeContactFramingCheck {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("PASSED")
+  version              Int       @default(1)
+  eyeContactScorePct   Int       @default(0)
+  uploadedVideoBytes   Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_eye_contact_framing_checks_f66")
+}
+
+/// R06-F67: Adaptive 7/14/30-Day Loop Prep Planner persistent state record.
+model ProdAdaptivePrepPlan {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("ACTIVE")
+  version              Int       @default(1)
+  horizonDays          Int       @default(14)
+  scheduledDaysCount   Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_adaptive_prep_plans_f67")
+}
+
+/// R06-F68: Reference-Prep & Backchannel Brief Pack persistent state record.
+model ProdReferenceBriefPack {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("READY")
+  version              Int       @default(1)
+  referenceCount       Int       @default(0)
+  talkingPointsCount   Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_reference_brief_packs_f68")
+}
+
+/// R06-F69: Failed-Interview Root-Cause Autopsy persistent state record.
+model ProdRejectionAutopsy {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("DIAGNOSED")
+  version              Int       @default(1)
+  linkedGapsCount      Int       @default(0)
+  recoveryDrillsCount  Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_rejection_autopsies_f69")
+}
+
+/// R06-F70: Bilingual Code-Switch Interview Drill persistent state record.
+model ProdBilingualSwitchDrill {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("COMPLETED")
+  version              Int       @default(1)
+  primaryLocale        String    @default("en-US")
+  secondaryLocale      String    @default("hi-IN")
+  switchLatencyMs      Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_bilingual_switch_drills_f70")
+}
+
+/// R06-F71: Career-Pivot Narrative Reframer persistent state record.
+model ProdCareerPivotReframe {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("READY")
+  version              Int       @default(1)
+  pivotQaCount         Int       @default(0)
+  pitchWordCount       Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_career_pivot_reframes_f71")
+}
+
+/// R06-F72: Consent-Mode Acronym & Fact Quick-Card persistent state record.
+model ProdConsentQuickCard {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("PINNED")
+  version              Int       @default(1)
+  matchedCardCount     Int       @default(0)
+  lookupLatencyMs      Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_consent_quick_cards_f72")
+}
+
+/// R06-F73: Async One-Way Video Screen Booth persistent state record.
+model ProdAsyncVideoBooth {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("SCORED")
+  version              Int       @default(1)
+  prepSeconds          Int       @default(30)
+  recordSeconds        Int       @default(120)
+  rubricScorePct       Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_async_video_booths_f73")
+}
+
+/// R06-F74: E2EE Interview Vault & Zero-Retention Purge persistent state record.
+model ProdE2eeInterviewVault {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("SEALED")
+  version              Int       @default(1)
+  plaintextStoredBytes Int       @default(0)
+  cryptoShredded       Boolean   @default(false)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_e2ee_interview_vaults_f74")
+}
+
+/// R06-F75: Candidate-Owned Cohort Prep Packs persistent state record.
+model ProdCohortPrepPack {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("IMPORTED")
+  version              Int       @default(1)
+  packSignatureValid   Boolean   @default(true)
+  adminReadBlocked     Boolean   @default(true)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_cohort_prep_packs_f75")
+}
+
+/// R06-F76: Reverse-Interview & Culture-Signal Tracker persistent state record.
+model ProdCultureSignalMatrix {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("SCORED")
+  version              Int       @default(1)
+  companyCount         Int       @default(0)
+  topCultureScorePct   Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_culture_signal_matrices_f76")
+}
+
+/// R06-F77: MCP Personal Career-Coach Server persistent state record.
+model ProdMcpCareerCoachSession {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("ACTIVE")
+  version              Int       @default(1)
+  exposedToolsCount    Int       @default(6)
+  scopeVerified        Boolean   @default(true)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_mcp_career_coach_sessions_f77")
+}
+
+/// R06-F78: Longitudinal Readiness Index & P7 Sync persistent state record.
+model ProdReadinessIndexSync {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("COMPUTED")
+  version              Int       @default(1)
+  readinessIndexScore  Int       @default(0)
+  optInSyncEnabled     Boolean   @default(false)
+  employerLeakZero     Boolean   @default(true)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_readiness_index_syncs_f78")
+}
+
+/// R06-F79: Open-Weight AI Model Research & GPU/Fine-Tuning Strategy persistent state record.
+model ProdOpenWeightGpuPlan {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("RECOMMENDED")
+  version              Int       @default(1)
+  estimatedVramGb      Int       @default(0)
+  estimatedRunCostUsd  Int       @default(0)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_open_weight_gpu_plans_f79")
+}
+
+/// R06-F80: Autonomous Natural-Language AI Execution persistent state record.
+model ProdAutonomousNlExecution {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  actorId              String
+  idempotencyKey       String
+  payloadHash          String
+  status               String    @default("PLANNED")
+  version              Int       @default(1)
+  stepCount            Int       @default(0)
+  dagAcyclicVerified   Boolean   @default(true)
+  payloadJson          Json
+  resultJson           Json
+  auditChecksum        String
+  degradedFallbackUsed Boolean   @default(false)
+  deletedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, deletedAt, createdAt])
+  @@map("interview_help_2_0_autonomous_nl_executions_f80")
+}
+
+/// One serialized admission decision per tenant and workload across all replicas.
+model ProdStudioScope {
+  tenantId     String
+  feature      String
+  revision     Int       @default(0)
+  milliTokens  Int       @default(60000)
+  refilledAt   DateTime  @default(now())
+  failures     Json      @default("[]")
+  blockedUntil DateTime?
+
+  @@id([tenantId, feature])
+}
+
+/// Metadata-only changes, committed with the corresponding state and ledger row.
+model ProdStudioChange {
+  seq         Int      @id @default(autoincrement())
+  tenantId    String
+  actorId     String
+  feature     String
+  resourceId  String
+  action      String
+  version     Int?
+  keyHash     String?
+  requestHash String?
+  createdAt   DateTime @default(now())
+
+  @@unique([tenantId, feature, keyHash], map: "prod_request_receipt")
+  @@index([tenantId, feature, resourceId, seq], map: "prod_change_cursor")
+}

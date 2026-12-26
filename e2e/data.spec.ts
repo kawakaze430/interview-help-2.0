@@ -1,11 +1,12 @@
 import { expect, test } from "@playwright/test";
 
-import { resetData, sql } from "./support";
+import { fakePings, resetData, sql } from "./support";
 
 // Your data (E10): export, delete everything, then import the export again.
 test.beforeAll(resetData);
 
 test("exports, deletes everything and imports it all back", async ({ page }) => {
+  const pingCount = (await fakePings()).length;
   const [before] = await sql<{ count: number }>(`SELECT count(*)::int AS count FROM "Application"`);
 
   await page.goto("/settings?section=data");
@@ -15,13 +16,14 @@ test("exports, deletes everything and imports it all back", async ({ page }) => 
   await page.getByRole("button", { name: "Delete everything…" }).click();
   await page.getByRole("textbox", { name: "Type DELETE to confirm" }).fill("DELETE");
   await page.getByRole("button", { name: "Delete for good" }).click();
-  // Like a fresh install, it starts with the setup guide (E21), which the usage ping question waits for.
+  // A reset returns to setup with standalone privacy defaults.
   await expect(page).toHaveURL("/welcome");
   await page.getByRole("button", { name: "Leave setup" }).click();
   await expect(page).toHaveURL("/");
-  // Delete everything forgets the usage ping's answer too, so it's asked again (#172).
-  await page.getByRole("dialog", { name: "Send a daily usage ping?" }).getByRole("button", { name: "Don't send" }).click();
-  await expect(page.getByRole("dialog")).toBeHidden();
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Send a daily usage ping?" })).toHaveCount(0);
+  expect(await sql(`SELECT key FROM "Setting" WHERE key IN ('usagePingId', 'usagePingDay')`)).toHaveLength(0);
+  expect(await fakePings()).toHaveLength(pingCount);
   await page.goto("/applications");
   await expect(page.getByRole("heading", { name: "Your first application" })).toBeVisible();
 

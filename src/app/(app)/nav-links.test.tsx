@@ -37,6 +37,7 @@ describe("NavLinks", () => {
       "Agent",
       "Profile",
       "Base resume",
+      "Studio",
       "Usage",
       "Settings",
     ]);
@@ -50,6 +51,7 @@ describe("NavLinks", () => {
     expect(currentItem("/resume")).toEqual(["Base resume"]);
     expect(currentItem("/jobs")).toEqual(["Positions"]);
     expect(currentItem("/startups")).toEqual(["Startups"]);
+    expect(currentItem("/prod-studio")).toEqual(["Studio"]);
     expect(currentItem("/usage")).toEqual(["Usage"]);
     expect(currentItem("/settings")).toEqual(["Settings"]);
   });
