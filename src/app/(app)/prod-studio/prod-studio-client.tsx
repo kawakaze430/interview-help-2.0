@@ -529,6 +529,7 @@ export const BATCH01_TABS: readonly FeatureTab[] = [
   },
   {
     key: "f73",
+    page: "/prod-studio/async-video-booth",
     code: "R06-F73",
     label: "Async Video Booth",
     endpoint: "/api/v2/prod/async-video-booth",
@@ -1552,11 +1553,13 @@ export function ProdStudioClient() {
 
       <nav aria-label="Studio features" className="flex flex-wrap gap-2">
         {BATCH01_TABS.map((tab) => {
-          if (tab.page) return (
-            <Link key={tab.key} href={tab.page} prefetch={false} className="rounded border border-sky-700/40 bg-sky-500/10 px-3 py-1.5 text-sm font-medium hover:underline">
-              {tab.code}: {tab.label} →
-            </Link>
-          );
+          if (tab.page) {
+            const style = "rounded border border-sky-700/40 bg-sky-500/10 px-3 py-1.5 text-sm font-medium hover:underline";
+            const label = <>{tab.code}: {tab.label} →</>;
+            // A client-side transition would retain Studio's document policy, which denies device access.
+            if (tab.key === "f73") return <a key={tab.key} className={style} href={tab.page}>{label}</a>;
+            return <Link key={tab.key} href={tab.page} prefetch={false} className={style}>{label}</Link>;
+          }
           const isSelected = tab.key === activeTab.key;
           return (
             <button
