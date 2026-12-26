@@ -406,6 +406,7 @@ export const BATCH01_TABS: readonly FeatureTab[] = [
   },
   {
     key: "f56",
+    page: "/prod-studio/weak-spot-scheduler",
     code: "R06-F56",
     label: "Weak-Spot SM-2",
     endpoint: "/api/v2/prod/weak-spot-scheduler",
