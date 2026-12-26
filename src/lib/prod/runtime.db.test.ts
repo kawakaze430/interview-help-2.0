@@ -239,3 +239,22 @@ it("recovers a unique violation only for a matching committed receipt", async ()
   expect(await db.prodStudioChange.count()).toBe(1);
   expect(await db.prodUsageLedger.count()).toBe(1);
 });
+
+it("forwards a proxied App Router request without passing its receiver to Undici", async () => {
+  const input = JSON.stringify({ story: "Résumé · अनुभव" });
+  const proxied = new Proxy(post(input), {
+    get(target, name) {
+      const value = Reflect.get(target, name, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const result = await runStudioRequest(proxied, path, async req => {
+    expect(req.url).toBe(url);
+    expect(req.method).toBe("POST");
+    expect(req.headers.get("idempotency-key")).toMatch(/^[a-f0-9]{64}$/);
+    expect(await req.text()).toBe(input);
+    return create(req);
+  }, db, verify);
+  expect(result.status).toBe(201);
+  expect(await db.prodUsageLedger.count()).toBe(1);
+});
