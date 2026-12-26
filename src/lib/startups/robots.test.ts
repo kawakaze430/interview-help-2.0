@@ -4,7 +4,7 @@ import { clearRobotsCache, robotsAllowed } from "./robots";
 
 const site = vi.hoisted(() => ({ answer: { ok: false, error: "x" } as { ok: true; html: string; url: string } | { ok: false; error: string; status?: number }, asked: 0 }));
 vi.mock("./http", () => ({
-  ROBOTS_TOKEN: "dossier",
+  ROBOTS_TOKEN: "Interview Help 2.0",
   getSitePage: async () => {
     site.asked += 1;
     return site.answer;
@@ -21,6 +21,17 @@ describe("following a startup's robots.txt (#222)", () => {
     site.answer = { ok: true, html: "User-agent: dossier\nDisallow: /team", url: "https://acme.com/robots.txt" };
     expect(await robotsAllowed("https://acme.com/team")).toBe(false);
     expect(await robotsAllowed("https://acme.com/careers?x=1")).toBe(true);
+    expect(site.asked).toBe(1);
+  });
+
+  it("obeys both published names before considering wildcard groups", async () => {
+    site.answer = {
+      ok: true, url: "https://acme.com/robots.txt",
+      html: "User-agent: *\nAllow: /\nUser-agent: INTERVIEW HELP 2.0\nDisallow: /team\nUser-agent: dossier\nDisallow: /jobs",
+    };
+    expect(await robotsAllowed("https://acme.com/team")).toBe(false);
+    expect(await robotsAllowed("https://acme.com/jobs")).toBe(false);
+    expect(await robotsAllowed("https://acme.com/contact")).toBe(true);
     expect(site.asked).toBe(1);
   });
 

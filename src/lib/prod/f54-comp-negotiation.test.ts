@@ -19,7 +19,7 @@ import {
   simulateCompNegotiation,
 } from "@/lib/prod/f54-comp-negotiation";
 
-const TEST_HMAC = new Uint8Array(32).fill(54);
+const TEST_HMAC = crypto.getRandomValues(new Uint8Array(32));
 
 function makeAuthDeps(
   role: "owner" | "admin" | "member" | "viewer" = "owner",
@@ -333,6 +333,7 @@ describe("R06-F54 Offer & Comp Negotiation Roleplay", () => {
 
   it("enforces rate limits (429) and degraded < 500ms fallback with all 5 scenarios", async () => {
     const resilience = new TenantResilienceController(2, 30_000, 15_000, 1, 1);
+    resilience.setDegraded("tenant-a", true);
     const deps = {
       repo: makeFakeRepo(),
       usageLedger: makeFakeLedger(),
@@ -345,7 +346,7 @@ describe("R06-F54 Offer & Comp Negotiation Roleplay", () => {
       new Request("https://app.test/api/v2/prod/comp-negotiation", {
         method: "POST",
         headers: { "content-type": "application/json", "idempotency-key": "deg-f54-1" },
-        body: JSON.stringify({ ...VALID_PAYLOAD, simulateDegraded: true }),
+        body: JSON.stringify({ ...VALID_PAYLOAD, simulateDegraded: false }),
       }),
       deps,
     );
@@ -371,4 +372,20 @@ describe("R06-F54 Offer & Comp Negotiation Roleplay", () => {
     );
     expect(limited.status).toBe(429);
   });
+});
+
+it("keeps counters above the floor without inventing another offer", () => {
+  const r = simulateCompNegotiation({ ...VALID_PAYLOAD, floorUsd: 455000, competingOfferUsd: 0, replies: { band_cap: "Can we explore a grant?" } }, false, 1);
+  expect(r.batnaUsd).toBe(0);
+  expect(r.belowFloor).toBe(true);
+  expect(r.recommendedCounter.totalCompYearOneUsd).toBe(455000);
+  expect(r.unanswered).toHaveLength(4);
+});
+
+it("requires USD amounts and avoids asking to close a zero gap", async () => {
+  const { CreateCompNegotiationSchema } = await import("./f54-comp-negotiation");
+  expect(CreateCompNegotiationSchema.safeParse({ ...VALID_PAYLOAD, currency: "EUR" }).success).toBe(false);
+  const result = simulateCompNegotiation({ ...VALID_PAYLOAD, targetTotalCompUsd: 340000, explodingDeadlineHours: 24 }, false, 1);
+  expect(result.scenarios[0].candidateCounterScript).toContain("meets my target");
+  expect(result.scenarios[2].recruiterObjection).toContain("24 hours");
 });

@@ -5,6 +5,7 @@ import { type NextRequest, NextResponse } from "next/server";
 
 import { getSession, type Session } from "@/lib/auth/session";
 import { logServerError } from "@/lib/log";
+import { hasStudioToken, studioPath } from "@/lib/prod/paths";
 import { messages } from "@/lib/messages";
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
@@ -54,17 +55,31 @@ export function route<Context = unknown>(
   ) => Promise<Response>,
 ): (request: NextRequest, context: Context) => Promise<Response> {
   return async (request, context) => {
-    if (!isSameOrigin(request)) {
+    const path = studioPath(request.nextUrl.pathname);
+    const machine = path && hasStudioToken(request.headers);
+    const direct = machine && !request.headers.has("origin") && !request.headers.has("sec-fetch-site");
+    if (!direct && !isSameOrigin(request)) {
       return NextResponse.json({ error: messages.crossOrigin }, { status: 403 });
     }
-    const session = await getSession();
-    if (!session) {
+    const session = machine ? null : await getSession();
+    if (!session && (!machine || handler.length > 2)) {
       return NextResponse.json({ error: messages.signedOut }, { status: 401 });
     }
 
     let response: Response;
     try {
-      response = await handler(request, context, session);
+      if (path) {
+        // All registered handlers take only request and route parameters.
+        // Authenticate the credential before entry, then enforce the feature's own roles.
+        const { runStudioRequest } = await import("@/lib/prod/runtime");
+        response = await runStudioRequest(request, path, req => session
+          ? handler(req, context, session)
+          : (handler as (req: NextRequest, ctx: Context) => Promise<Response>)(req, context));
+      } else if (session) {
+        response = await handler(request, context, session);
+      } else {
+        return NextResponse.json({ error: messages.signedOut }, { status: 401 });
+      }
     } catch (error) {
       unstable_rethrow(error);
       logServerError(`${request.method} ${request.nextUrl.pathname}`, error);

@@ -6,6 +6,7 @@ import { ProdStudioClient } from "./prod-studio-client";
 
 describe("ProdStudioClient interactive CRUD UI", () => {
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -112,5 +113,49 @@ describe("ProdStudioClient interactive CRUD UI", () => {
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent("Authentication required.");
     });
+  });
+
+  it("keeps writes disabled until a missing or mismatched feature loads correctly", async () => {
+    const user = userEvent.setup();
+    const get = vi.fn()
+      .mockResolvedValueOnce(new Response("", { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ feature: "R06-F02", items: [] }))
+      .mockResolvedValueOnce(Response.json({ items: [{ id: "../wrong", status: "OK", version: 1 }] }))
+      .mockResolvedValueOnce(Response.json({ meta: { featureCode: "R06-F01" }, items: [] }));
+    vi.stubGlobal("fetch", get);
+    render(<ProdStudioClient />);
+    const create = screen.getByRole("button", { name: /Create R06-F01/ });
+    expect(await screen.findByRole("alert")).toHaveTextContent("not installed");
+    expect(create).toBeDisabled();
+    expect(screen.queryByText("Healthy")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Refresh records" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Unexpected response");
+    expect(create).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Refresh records" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Unexpected response");
+    expect(create).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Refresh records" }));
+    expect(await screen.findByText("Healthy")).toBeVisible();
+    expect(create).toBeEnabled();
+  });
+
+  it("retries an uncertain create with the original request body and key", async () => {
+    const user = userEvent.setup();
+    const list = () => Response.json({ feature: "R06-F01", items: [] });
+    const send = vi.fn()
+      .mockResolvedValueOnce(list())
+      .mockRejectedValueOnce(new Error("Connection lost"))
+      .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(list());
+    vi.stubGlobal("fetch", send);
+    render(<ProdStudioClient />);
+    await screen.findByText("Healthy");
+    const create = screen.getByRole("button", { name: /Create R06-F01/ });
+    await user.click(create);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Connection lost");
+    await user.click(create);
+    expect(await screen.findByText("R06-F01 record created.")).toBeVisible();
+    expect(send.mock.calls[1][1]).toMatchObject({ headers: { "Idempotency-Key": expect.stringMatching(/^ui-f01-/) } });
+    expect(send.mock.calls[2]).toEqual(send.mock.calls[1]);
   });
 });
