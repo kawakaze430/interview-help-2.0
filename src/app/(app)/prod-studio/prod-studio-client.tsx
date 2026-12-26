@@ -391,6 +391,7 @@ export const BATCH01_TABS: readonly FeatureTab[] = [
   },
   {
     key: "f54",
+    page: "/prod-studio/comp-negotiation",
     code: "R06-F54",
     label: "Comp Negotiation",
     endpoint: "/api/v2/prod/comp-negotiation",
