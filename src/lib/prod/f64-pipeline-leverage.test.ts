@@ -18,7 +18,7 @@ import {
   solvePipelineLeverage,
 } from "@/lib/prod/f64-pipeline-leverage";
 
-const TEST_HMAC = new Uint8Array(32).fill(64);
+const TEST_HMAC = crypto.getRandomValues(new Uint8Array(32));
 
 function makeAuthDeps(role: "owner" | "admin" | "member" | "viewer" = "owner", tenantId = "tenant-a") {
   return {
@@ -289,6 +289,7 @@ describe("R06-F64 Pipeline Leverage & Offer-Deadline Planner", () => {
 
   it("enforces rate limits (429) and degraded fallback mode", async () => {
     const resilience = new TenantResilienceController(2, 30_000, 15_000, 1, 1);
+    resilience.setDegraded("tenant-a", true);
     const deps = {
       repo: makeFakeRepo(),
       usageLedger: makeFakeLedger(),
@@ -301,7 +302,7 @@ describe("R06-F64 Pipeline Leverage & Offer-Deadline Planner", () => {
       new Request("https://app.test/api/v2/prod/pipeline-leverage", {
         method: "POST",
         headers: { "content-type": "application/json", "idempotency-key": "deg-1" },
-        body: JSON.stringify({ ...VALID_PAYLOAD, simulateDegraded: true }),
+        body: JSON.stringify({ ...VALID_PAYLOAD, simulateDegraded: false }),
       }),
       deps,
     );
@@ -320,4 +321,18 @@ describe("R06-F64 Pipeline Leverage & Offer-Deadline Planner", () => {
     );
     expect(limited.status).toBe(429);
   });
+});
+
+it("reports same-day expiry risk even with limited analysis", () => {
+  const r = solvePipelineLeverage({ ...VALID_PAYLOAD, loops: [
+    VALID_PAYLOAD.loops[0], { ...VALID_PAYLOAD.loops[1], expectedDecisionDateIso: "2027-01-18T00:00:00Z" },
+  ] }, true);
+  expect(r.collisions[0]).toMatchObject({ earlierCompany: "Alpha Corp", gapDays: 0 });
+});
+
+it("rejects an expiration before its own decision and two copies of a process", async () => {
+  const { CreatePipelineLeverageSchema } = await import("./f64-pipeline-leverage");
+  const [a, b] = VALID_PAYLOAD.loops;
+  expect(CreatePipelineLeverageSchema.safeParse({ ...VALID_PAYLOAD, loops: [a, a] }).success).toBe(false);
+  expect(CreatePipelineLeverageSchema.safeParse({ ...VALID_PAYLOAD, loops: [{ ...a, offerDeadlineDateIso: "2026-12-31T00:00:00Z" }, b] }).success).toBe(false);
 });

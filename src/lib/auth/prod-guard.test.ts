@@ -48,11 +48,11 @@ function makeDeps(overrides: Partial<ProdAuthDeps> = {}): ProdAuthDeps {
       }
       return null;
     },
-    findSessionMembership: async (_actorId, requestedTenantId) => {
+    findSessionMembership: async (actorId, requestedTenantId) => {
       if (requestedTenantId && requestedTenantId !== "tenant-alpha") return null;
       return {
         tenantId: "tenant-alpha",
-        actorId: "session-owner",
+        actorId,
         roles: ["owner", "admin"],
         status: "active",
       };
@@ -258,5 +258,42 @@ describe("prod-guard fail-closed auth, tenant isolation & RBAC", () => {
       const body = (await deniedRole.response.json()) as { error: { code: string } };
       expect(body.error.code).toBe("FORBIDDEN_ROLE");
     }
+  });
+});
+
+describe("credential isolation", () => {
+  for (const headers of [
+    { authorization: "Basic invalid" }, { "x-api-key": "" },
+    { "x-api-key": "ih2_live_valid_secret_key_001", authorization: "Bearer ignored" },
+  ] as Record<string, string>[]) {
+    it("never falls through to a cookie for " + Object.keys(headers).join(" + "), async () => {
+      const result = await authenticateAndAuthorize(new Request("https://app.test", { headers }), {
+        requiredRoles: ["owner"], deps: makeDeps({ getSessionFn: async () => { throw Error("cookie fallback"); } }),
+      });
+      expect(!result.ok && result.response.status).toBe(401);
+    });
+  }
+  it("honors removal of privileges after a bearer was issued", async () => {
+    const token = signProdBearerToken({
+      tenantId: "tenant-alpha", actorId: "actor", roles: ["owner"], exp: FIXED_NOW.getTime() / 1000 + 60,
+    }, TEST_SIGNING_KEY);
+    const result = await authenticateAndAuthorize(new Request("https://app.test", {
+      headers: { authorization: "Bearer " + token },
+    }), { requiredRoles: ["owner"], deps: makeDeps({ findSessionMembership: async () => null }) });
+    expect(!result.ok && result.response.status).toBe(403);
+  });
+  it("checks the supplied tenant only after resolving the session", async () => {
+    const result = await authenticateAndAuthorize(new Request("https://app.test", {
+      headers: { "x-tenant-id": "foreign" },
+    }), {
+      requiredRoles: ["owner"], deps: makeDeps({
+        getSessionFn: async () => ({ persistent: false, issuedAt: FIXED_NOW, expiresAt: new Date(FIXED_NOW.getTime() + 1000) }),
+        findSessionMembership: async (actorId, tenant) => {
+          expect(tenant).toBeUndefined();
+          return { actorId, tenantId: "home", status: "active", roles: ["owner"] };
+        },
+      }),
+    });
+    expect(!result.ok && result.response.status).toBe(403);
   });
 });

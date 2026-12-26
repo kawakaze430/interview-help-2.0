@@ -2,6 +2,8 @@ import { Bot, BriefcaseBusiness, FileText, Gauge, House, Inbox, Rocket, Search, 
 
 // The app's sections, shared by the sidebar and the page bar so they always agree.
 
+import { PanelsTopLeft } from "lucide-react";
+
 export type NavItem = {
   href: string;
   label: string;
@@ -52,6 +54,7 @@ export const NAV: { label?: string; items: NavItem[]; profiles?: true }[] = [
   },
   {
     items: [
+      { href: "/prod-studio", label: "Studio", icon: PanelsTopLeft },
       // Tokens used per AI task (#290).
       { href: "/usage", label: "Usage", icon: Gauge },
       { href: "/settings", label: "Settings", icon: Settings },
