@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 
 import { decodeSession, SESSION_COOKIE, sessionTokenOptions } from "@/lib/auth/session";
 import { contentSecurityPolicy, createNonce } from "@/lib/csp";
+import { hasStudioToken, studioPath } from "@/lib/prod/paths";
 import { messages } from "@/lib/messages";
 import { PRINT_TOKEN_HEADER, verifyPrintToken } from "@/lib/pdf/print-token";
 
@@ -20,6 +21,7 @@ export async function proxy(request: NextRequest) {
   if (pathname === "/login") return pass(request);
   // The Claude connector (#221) brings its own credentials, an OAuth token,
   // which its routes check; they answer 404 while it's off.
+  if (studioPath(pathname) && hasStudioToken(request.headers)) return NextResponse.next();
   if (CONNECTOR_PATHS.test(pathname)) return NextResponse.next();
   // The desktop app signing itself in (desktop.ts), and the system browser
   // (desktop-browser.ts, #365): the routes check the token or the one-time code.
@@ -64,7 +66,11 @@ function pass(request: NextRequest): NextResponse {
   if (request.nextUrl.pathname.startsWith("/api/")) return NextResponse.next();
   // Behind a reverse proxy that ends TLS, only the forwarded header knows.
   const protocol = request.headers.get("x-forwarded-proto")?.split(",")[0].trim() ?? request.nextUrl.protocol.replace(/:$/, "");
-  const policy = contentSecurityPolicy(createNonce(), { dev: process.env.NODE_ENV === "development", https: protocol === "https" });
+  const policy = contentSecurityPolicy(createNonce(), {
+    dev: process.env.NODE_ENV === "development",
+    https: protocol === "https",
+    localVideo: request.nextUrl.pathname === "/prod-studio/async-video-booth",
+  });
   const headers = new Headers(request.headers);
   headers.set("content-security-policy", policy);
   const response = NextResponse.next({ request: { headers } });

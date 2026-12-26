@@ -35,11 +35,19 @@ afterAll(() => prisma().$disconnect());
 
 describe("channels (E26-2, E26-3)", () => {
   it("keep their secret encrypted and never show it; a webhook gets one of its own, to copy or remake", async () => {
-    const inbox = await saveChannel({ type: "EMAIL", name: "Inbox", config: { host: "smtp.example.com", port: 587, user: "me", from: "a@b.c", to: "d@e.f" }, secret: { action: "set", value: "pw" } });
+    // A short substring can occur in an unrelated channel ID.
+    const emailValue = crypto.randomUUID();
+    const inbox = await saveChannel({ type: "EMAIL", name: "Inbox", config: { host: "smtp.example.com", port: 587, user: "me", from: "a@b.c", to: "d@e.f" }, secret: { action: "set", value: emailValue } });
     expect(inbox).toMatchObject({ hasSecret: true, summary: "smtp.example.com → d@e.f" });
-    expect(JSON.stringify(await listChannels())).not.toContain("pw");
+    const channels = await listChannels();
+    expect(channels).toHaveLength(1);
+    expect(channels[0].id).toBe(inbox.id);
+    expect(channels[0]).not.toHaveProperty("secret");
+    expect(channels[0]).not.toHaveProperty("secretEnc");
+    expect(JSON.stringify(channels)).not.toContain(emailValue);
     const row = await prisma().notificationChannel.findUniqueOrThrow({ where: { id: inbox.id } });
-    expect(decryptSecret(NOTIFICATION_SECRET, row.secretEnc!)).toBe("pw");
+    expect(row.secretEnc).not.toBe(emailValue);
+    expect(decryptSecret(NOTIFICATION_SECRET, row.secretEnc!)).toBe(emailValue);
 
     const hook = await webhook();
     const secret = await webhookSecret(hook.id);

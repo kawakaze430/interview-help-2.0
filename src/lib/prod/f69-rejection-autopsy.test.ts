@@ -19,7 +19,7 @@ import {
   synthesizeRejectionAutopsy,
 } from "@/lib/prod/f69-rejection-autopsy";
 
-const TEST_HMAC = new Uint8Array(32).fill(69);
+const TEST_HMAC = crypto.getRandomValues(new Uint8Array(32));
 
 function makeAuthDeps(
   role: "owner" | "admin" | "member" | "viewer" = "owner",
@@ -243,7 +243,7 @@ describe("R06-F69 Failed-Interview Root-Cause Autopsy", () => {
       recoveryDrillsCount: number;
       event: { specversion: string; type: string };
     };
-    expect(createdJson.status).toBe("DRILLS_ASSIGNED");
+    expect(createdJson.status).toBe("REVIEW_PENDING");
     expect(createdJson.linkedGapsCount).toBeGreaterThanOrEqual(3);
     expect(createdJson.recoveryDrillsCount).toBe(createdJson.linkedGapsCount);
     expect(createdJson.event.specversion).toBe("1.0");
@@ -333,6 +333,7 @@ describe("R06-F69 Failed-Interview Root-Cause Autopsy", () => {
 
   it("enforces rate limits (429) and degraded fallback mode", async () => {
     const resilience = new TenantResilienceController(2, 30_000, 15_000, 1, 1);
+    resilience.setDegraded("tenant-a", true);
     const deps = {
       repo: makeFakeRepo(),
       usageLedger: makeFakeLedger(),
@@ -345,7 +346,7 @@ describe("R06-F69 Failed-Interview Root-Cause Autopsy", () => {
       new Request("https://app.test/api/v2/prod/rejection-autopsy", {
         method: "POST",
         headers: { "content-type": "application/json", "idempotency-key": "deg-1" },
-        body: JSON.stringify({ ...VALID_PAYLOAD, simulateDegraded: true }),
+        body: JSON.stringify({ ...VALID_PAYLOAD, simulateDegraded: false }),
       }),
       deps,
     );
@@ -369,4 +370,31 @@ describe("R06-F69 Failed-Interview Root-Cause Autopsy", () => {
     );
     expect(limited.status).toBe(429);
   });
+});
+
+it("distinguishes baseline suggestions and selects only reviewed drill IDs", () => {
+  const r = synthesizeRejectionAutopsy({ ...VALID_PAYLOAD, approved: [] }, false);
+  expect(r.approvedDrills).toEqual([]);
+  expect(r.gaps[0].excerpt).toBeTruthy();
+  const reviewed = synthesizeRejectionAutopsy({ ...VALID_PAYLOAD, approved: [r.recoveryDrills[0].drillId, "unknown"] }, false);
+  expect(reviewed.approvedDrills).toEqual([r.recoveryDrills[0]]);
+  expect(synthesizeRejectionAutopsy(VALID_PAYLOAD, true).gaps.every(g => g.excerpt === null)).toBe(true);
+});
+
+it("retains the reviewed link to a specific drill", () => {
+  const first = synthesizeRejectionAutopsy(VALID_PAYLOAD, false);
+  const checked = synthesizeRejectionAutopsy({ ...VALID_PAYLOAD, approved: [first.recoveryDrills[1].drillId] }, false);
+  expect(checked.approvedDrills[0].gapCategory).toBe(checked.gaps[1].category);
+  expect(checked.recoveryDrills[1].drillPrompt).toBe(first.recoveryDrills[1].drillPrompt);
+});
+
+it("does not misread rapid, start or infrastructure as API, STAR or structure feedback", () => {
+  const review = synthesizeRejectionAutopsy({ ...VALID_PAYLOAD,
+    rejectionFeedback: "The infrastructure division needed a rapid start.",
+    debriefNotes: ["Friendly discussion.", "Missed two edge-cases.", "Review APIs and indices."],
+  }, false);
+  expect(review.gaps.filter(g => g.evidenceSource === "REJECTION_FEEDBACK")).toEqual([]);
+  expect(review.gaps.find(g => g.category === "API_DATA_MODELING")?.excerpt).toBe("Review APIs and indices.");
+  expect(review.gaps.find(g => g.category === "CONCURRENCY_EDGE_CASES")?.excerpt).toBe("Missed two edge-cases.");
+  expect(review.gaps.find(g => g.evidenceSource === "STAGE_BASELINE")?.excerpt).toBeNull();
 });

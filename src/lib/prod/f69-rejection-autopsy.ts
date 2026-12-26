@@ -1,43 +1,15 @@
 import "server-only";
 
-import { randomUUID } from "node:crypto";
-
-import type { Prisma } from "@/generated/prisma/client";
-import { NextResponse } from "next/server";
 import { z } from "zod";
-
-import {
-  authenticateAndAuthorize,
-  type ProdAuthDeps,
-  type ProdRole,
-} from "@/lib/auth/prod-guard";
-import {
-  buildCloudEvent,
-  computeChainedAuditChecksum,
-  computePayloadHash,
-  createSseResponse,
-  jsonNoStore,
-  sha256Hex,
-  TenantResilienceController,
-} from "@/lib/prod/batch01-kernel";
-import {
-  type FeatureStateRepository,
-  PrismaUsageLedgerRepository,
-  type ProdUsageLedgerRepository,
-} from "@/lib/prod/batch01-repositories";
-import {
-  PrismaRejectionAutopsyRepository,
-  type RejectionAutopsyRow,
-} from "@/lib/prod/batch14-repositories";
+import { sha256Hex } from "./batch01-kernel";
+import { prisma } from "@/lib/prisma";
+import { PrismaRejectionAutopsyRepository, type RejectionAutopsyRow } from "./batch14-repositories";
+import { practice } from "./practice";
 
 export const F69_FEATURE_CODE = "R06-F69";
 export const F69_EVENT_TYPE = "com.vitatalent.r06.failed_interview_root_cause_autopsy.v1";
 export const F69_EVENT_SOURCE = "/api/v2/prod/rejection-autopsy";
-const F69_GENESIS_CHECKSUM = "0".repeat(64);
 const MIN_LINKED_GAPS = 3;
-
-const READ_ROLES: readonly ProdRole[] = ["owner", "admin", "member", "viewer"];
-const WRITE_ROLES: readonly ProdRole[] = ["owner", "admin", "member"];
 
 export const InterviewStageSchema = z.enum([
   "RECRUITER_SCREEN",
@@ -48,24 +20,22 @@ export const InterviewStageSchema = z.enum([
   "FINAL_PANEL",
 ]);
 
-export const CreateRejectionAutopsySchema = z.object({
+export const CreateRejectionAutopsySchema = z.strictObject({
   companyName: z.string().trim().min(2).max(120),
   stageReached: InterviewStageSchema,
   rejectionFeedback: z.string().trim().min(10).max(4000),
   debriefNotes: z.array(z.string().trim().min(3).max(1000)).min(1).max(20),
+  approved: z.array(z.string().trim().min(1).max(100)).max(6).optional(),
+  interviewDateIso: z.string().datetime().optional(),
   simulateDegraded: z.boolean().default(false),
   targetTenantId: z.string().trim().min(1).max(128).optional(),
-});
-
-export const PatchRejectionAutopsySchema = z.object({
-  expectedVersion: z.number().int().min(1),
-  status: z.enum(["SYNTHESIZED", "DRILLS_ASSIGNED", "REVIEWED", "DEGRADED_FALLBACK"]).optional(),
 });
 
 export type CreateRejectionAutopsyInput = z.infer<typeof CreateRejectionAutopsySchema>;
 export type InterviewStage = z.infer<typeof InterviewStageSchema>;
 
 export interface RootCauseGap {
+  readonly excerpt: string | null;
   readonly gapId: string;
   readonly category: string;
   readonly severity: "HIGH" | "MEDIUM";
@@ -89,24 +59,14 @@ export interface RejectionAutopsyResult {
   readonly recoveryDrillsCount: number;
   readonly gaps: readonly RootCauseGap[];
   readonly recoveryDrills: readonly Sm2RecoveryDrill[];
+  readonly approvedDrills: readonly Sm2RecoveryDrill[];
   readonly autopsyDigestSha256: string;
   readonly degradedFallbackUsed: boolean;
 }
 
-export interface F69HandlerDeps {
-  readonly repo?: FeatureStateRepository<
-    RejectionAutopsyRow,
-    { readonly linkedGapsCount: number; readonly recoveryDrillsCount: number }
-  >;
-  readonly usageLedger?: ProdUsageLedgerRepository;
-  readonly authDeps?: ProdAuthDeps;
-  readonly resilience?: TenantResilienceController;
-  readonly hmacKey?: Uint8Array;
-}
-
 interface GapRule {
   readonly category: string;
-  readonly keywords: readonly string[];
+  readonly keywords: RegExp;
   readonly severity: "HIGH" | "MEDIUM";
   readonly summary: string;
   readonly initialIntervalDays: number;
@@ -116,7 +76,7 @@ interface GapRule {
 const GAP_RULES: readonly GapRule[] = [
   {
     category: "SYSTEM_DESIGN_SCALING",
-    keywords: ["scale", "scalability", "throughput", "latency", "partition", "sharding", "cache", "distributed"],
+    keywords: /\b(?:scal(?:e|ing|ability)|throughput|latency|partition(?:s|ing)?|sharding|cach(?:e|es|ing)|distributed)\b/i,
     severity: "HIGH",
     summary: "Insufficient depth on horizontal scaling, bottleneck isolation, and latency budgets.",
     initialIntervalDays: 1,
@@ -125,7 +85,7 @@ const GAP_RULES: readonly GapRule[] = [
   },
   {
     category: "METRIC_QUANTIFICATION",
-    keywords: ["metric", "impact", "number", "quantif", "kpi", "outcome", "measurable", "result"],
+    keywords: /\b(?:metrics?|impact|numbers?|quantif(?:y|ied|ication|ying)|kpis?|outcomes?|measurable|results?)\b/i,
     severity: "HIGH",
     summary: "Past project impact lacked quantified before/after metrics and business KPIs.",
     initialIntervalDays: 1,
@@ -134,7 +94,7 @@ const GAP_RULES: readonly GapRule[] = [
   },
   {
     category: "CONCURRENCY_EDGE_CASES",
-    keywords: ["edge case", "race", "concurrency", "deadlock", "idempoten", "retry", "failure", "consistency"],
+    keywords: /\b(?:edge[ -]cases?|races?|concurrent|concurrency|deadlocks?|idempoten(?:cy|t|ce)|retr(?:y|ies)|failures?|consistency)\b/i,
     severity: "HIGH",
     summary: "Missed concurrency hazards, idempotency boundaries, or partial-failure edge cases.",
     initialIntervalDays: 2,
@@ -143,7 +103,7 @@ const GAP_RULES: readonly GapRule[] = [
   },
   {
     category: "BEHAVIORAL_STAR_DEPTH",
-    keywords: ["star", "conflict", "ownership", "leadership", "stakeholder", "alignment", "influence"],
+    keywords: /\b(?:star|conflicts?|ownership|leadership|stakeholders?|alignment|influence)\b/i,
     severity: "MEDIUM",
     summary: "Behavioral answers under-indexed on personal decision ownership and stakeholder trade-offs.",
     initialIntervalDays: 2,
@@ -152,7 +112,7 @@ const GAP_RULES: readonly GapRule[] = [
   },
   {
     category: "COMMUNICATION_CLARITY",
-    keywords: ["clarity", "ramble", "concise", "structure", "rambling", "verbose", "articulate", "unclear"],
+    keywords: /\b(?:clarity|rambl(?:e|ing|ed)|concise|structure(?:d)?|verbose|articulate|unclear)\b/i,
     severity: "MEDIUM",
     summary: "Responses lacked upfront framing and drifted before answering the core question.",
     initialIntervalDays: 1,
@@ -161,7 +121,7 @@ const GAP_RULES: readonly GapRule[] = [
   },
   {
     category: "API_DATA_MODELING",
-    keywords: ["schema", "database", "index", "sql", "contract", "api", "pagination", "normalization"],
+    keywords: /\b(?:schemas?|databases?|index(?:es|ing)?|indices|sql|contracts?|apis?|pagination|normalization)\b/i,
     severity: "MEDIUM",
     summary: "Data-model schema choices and API contract evolution trade-offs needed sharper rigor.",
     initialIntervalDays: 3,
@@ -179,8 +139,6 @@ const STAGE_BASELINES: Record<InterviewStage, readonly string[]> = {
   FINAL_PANEL: ["METRIC_QUANTIFICATION", "BEHAVIORAL_STAR_DEPTH", "SYSTEM_DESIGN_SCALING"],
 };
 
-const defaultResilience = new TenantResilienceController(5, 30_000, 15_000, 60, 2);
-
 function findRuleByCategory(category: string): GapRule {
   return GAP_RULES.find((r) => r.category === category) ?? GAP_RULES[0]!;
 }
@@ -189,24 +147,26 @@ export function synthesizeRejectionAutopsy(
   input: CreateRejectionAutopsyInput,
   degraded: boolean,
 ): RejectionAutopsyResult {
-  const feedbackLower = input.rejectionFeedback.toLowerCase();
-  const debriefLower = input.debriefNotes.join(" ").toLowerCase();
+  const sentences = (text: string) => text.split(/(?<=[.!?])\s+|[\r\n]+/).map(s => s.trim());
+  const feedback = sentences(input.rejectionFeedback);
+  const debrief = input.debriefNotes.flatMap(sentences);
 
   const gaps: RootCauseGap[] = [];
   const usedCategories = new Set<string>();
 
   if (!degraded) {
     for (const rule of GAP_RULES) {
-      const inFeedback = rule.keywords.some((kw) => feedbackLower.includes(kw));
-      const inDebrief = rule.keywords.some((kw) => debriefLower.includes(kw));
-      if (!inFeedback && !inDebrief) continue;
+      const employerQuote = feedback.find(sentence => rule.keywords.test(sentence));
+      const excerpt = employerQuote ?? debrief.find(sentence => rule.keywords.test(sentence));
+      if (!excerpt) continue;
 
       usedCategories.add(rule.category);
       gaps.push({
         gapId: `gap-${sha256Hex(`${input.companyName}|${rule.category}`).slice(0, 10)}`,
         category: rule.category,
         severity: rule.severity,
-        evidenceSource: inFeedback ? "REJECTION_FEEDBACK" : "DEBRIEF_NOTES",
+        excerpt,
+        evidenceSource: employerQuote ? "REJECTION_FEEDBACK" : "DEBRIEF_NOTES",
         summary: rule.summary,
       });
     }
@@ -222,6 +182,7 @@ export function synthesizeRejectionAutopsy(
       category: rule.category,
       severity: rule.severity,
       evidenceSource: "STAGE_BASELINE",
+      excerpt: null,
       summary: rule.summary,
     });
   }
@@ -250,386 +211,35 @@ export function synthesizeRejectionAutopsy(
     recoveryDrillsCount: recoveryDrills.length,
     gaps,
     recoveryDrills,
+    approvedDrills: recoveryDrills.filter(drill => input.approved?.includes(drill.drillId)),
     autopsyDigestSha256,
     degradedFallbackUsed: degraded,
   };
 }
 
-function getRepo(deps?: F69HandlerDeps) {
-  return deps?.repo ?? new PrismaRejectionAutopsyRepository();
-}
+const handlers = practice<RejectionAutopsyRow, { readonly linkedGapsCount: number; readonly recoveryDrillsCount: number }, z.infer<typeof CreateRejectionAutopsySchema>>({
+  feature: F69_FEATURE_CODE,
+  source: F69_EVENT_SOURCE,
+  event: F69_EVENT_TYPE,
+  schema: CreateRejectionAutopsySchema,
+  states: ["REVIEWED"],
+  roles: ["owner", "admin", "member"],
+  repo: new PrismaRejectionAutopsyRepository(),
+  history: (scope, take, before) => prisma.prodRejectionAutopsy.findMany({
+    where: { ...scope, deletedAt: null, ...(before ? { id: { lt: before } } : {}) },
+    orderBy: { id: "desc" }, take,
+  }),
+  project(input, degraded) {
+    const result = synthesizeRejectionAutopsy(input, degraded);
+    const status = degraded ? "DEGRADED_FALLBACK" : result.approvedDrills.length ? "DRILLS_ASSIGNED" : "REVIEW_PENDING";
+    return { result, status, units: 1, fields: {
+      linkedGapsCount: result.linkedGapsCount,
+      recoveryDrillsCount: result.recoveryDrillsCount,
+    } };
+  },
+});
 
-function getLedger(deps?: F69HandlerDeps) {
-  return deps?.usageLedger ?? new PrismaUsageLedgerRepository();
-}
-
-function getResilience(deps?: F69HandlerDeps) {
-  return deps?.resilience ?? defaultResilience;
-}
-
-function serializeRow(row: RejectionAutopsyRow) {
-  return {
-    id: row.id,
-    tenantId: row.tenantId,
-    actorId: row.actorId,
-    status: row.status,
-    version: row.version,
-    linkedGapsCount: row.linkedGapsCount,
-    recoveryDrillsCount: row.recoveryDrillsCount,
-    result: row.resultJson,
-    auditChecksum: row.auditChecksum,
-    degradedFallbackUsed: row.degradedFallbackUsed,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
-}
-
-export async function handleF69List(
-  request: Request,
-  deps?: F69HandlerDeps,
-): Promise<NextResponse> {
-  const startMs = performance.now();
-  const auth = await authenticateAndAuthorize(request, {
-    requiredRoles: READ_ROLES,
-    deps: deps?.authDeps,
-  });
-  if (!auth.ok) return auth.response;
-
-  const resilience = getResilience(deps);
-  if (!resilience.consumeRateLimit(auth.principal.tenantId)) {
-    return jsonNoStore(
-      { error: { code: "RATE_LIMITED", message: "Tenant rate limit exceeded." } },
-      429,
-    );
-  }
-
-  const limitRaw = new URL(request.url).searchParams.get("limit");
-  const limit = limitRaw ? Math.min(Math.max(Number(limitRaw) || 50, 1), 100) : 50;
-
-  const [items, usageUnitsTotal] = await Promise.all([
-    getRepo(deps).list(auth.principal.tenantId, limit),
-    getLedger(deps).sumUsage(auth.principal.tenantId, F69_FEATURE_CODE),
-  ]);
-
-  return jsonNoStore(
-    {
-      feature: F69_FEATURE_CODE,
-      degraded: resilience.isDegraded(auth.principal.tenantId),
-      usageUnitsTotal,
-      items: items.map(serializeRow),
-      count: items.length,
-      latencyMs: Number((performance.now() - startMs).toFixed(2)),
-    },
-    200,
-  );
-}
-
-export async function handleF69Create(
-  request: Request,
-  deps?: F69HandlerDeps,
-): Promise<NextResponse> {
-  const startMs = performance.now();
-  const auth = await authenticateAndAuthorize(request, {
-    requiredRoles: WRITE_ROLES,
-    deps: deps?.authDeps,
-  });
-  if (!auth.ok) return auth.response;
-
-  const resilience = getResilience(deps);
-  if (!resilience.consumeRateLimit(auth.principal.tenantId)) {
-    return jsonNoStore(
-      { error: { code: "RATE_LIMITED", message: "Tenant rate limit exceeded for rejection autopsy" } },
-      429,
-    );
-  }
-
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return jsonNoStore(
-      { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-      400,
-    );
-  }
-
-  const parsed = CreateRejectionAutopsySchema.safeParse(body);
-  if (!parsed.success) {
-    return jsonNoStore(
-      {
-        error: {
-          code: "VALIDATION_ERROR",
-          message: "Invalid rejection autopsy payload",
-          details: parsed.error.flatten(),
-        },
-      },
-      400,
-    );
-  }
-
-  if (parsed.data.targetTenantId && parsed.data.targetTenantId !== auth.principal.tenantId) {
-    return jsonNoStore(
-      { error: { code: "NOT_FOUND", message: "Cross-tenant resource access denied" } },
-      404,
-    );
-  }
-
-  const idempotencyKey =
-    request.headers.get("idempotency-key")?.trim() ||
-    request.headers.get("x-idempotency-key")?.trim() ||
-    randomUUID();
-  const payloadHash = computePayloadHash(parsed.data);
-  const repo = getRepo(deps);
-
-  const existing = await repo.findByIdempotencyKey(auth.principal.tenantId, idempotencyKey);
-  if (existing) {
-    if (existing.deletedAt !== null) {
-      return jsonNoStore(
-        { error: { code: "NOT_FOUND", message: "Deleted rejection autopsy cannot be resurrected" } },
-        404,
-      );
-    }
-    if (existing.payloadHash !== payloadHash) {
-      return jsonNoStore(
-        {
-          error: {
-            code: "IDEMPOTENCY_CONFLICT",
-            message: "Idempotency key already used with a different payload",
-          },
-        },
-        409,
-      );
-    }
-    const event = buildCloudEvent(F69_EVENT_TYPE, F69_EVENT_SOURCE, existing.id, serializeRow(existing));
-    return jsonNoStore(
-      {
-        ...serializeRow(existing),
-        idempotentReplay: true,
-        event,
-        latencyMs: Number((performance.now() - startMs).toFixed(2)),
-      },
-      200,
-      { "x-idempotency-replayed": "true" },
-    );
-  }
-
-  const degraded = parsed.data.simulateDegraded || resilience.isDegraded(auth.principal.tenantId);
-  if (parsed.data.simulateDegraded) {
-    resilience.recordFailure(auth.principal.tenantId);
-  } else {
-    resilience.recordSuccess(auth.principal.tenantId);
-  }
-
-  const result = synthesizeRejectionAutopsy(parsed.data, degraded);
-  const status = degraded ? "DEGRADED_FALLBACK" : "DRILLS_ASSIGNED";
-  const auditChecksum = computeChainedAuditChecksum(
-    F69_GENESIS_CHECKSUM,
-    auth.principal.tenantId,
-    status,
-    payloadHash,
-    deps?.hmacKey,
-  );
-
-  const created = await repo.create({
-    tenantId: auth.principal.tenantId,
-    actorId: auth.principal.actorId,
-    idempotencyKey,
-    payloadHash,
-    status,
-    linkedGapsCount: result.linkedGapsCount,
-    recoveryDrillsCount: result.recoveryDrillsCount,
-    payloadJson: parsed.data as unknown as Prisma.InputJsonValue,
-    resultJson: result as unknown as Prisma.InputJsonValue,
-    auditChecksum,
-    degradedFallbackUsed: degraded,
-  });
-
-  await getLedger(deps).recordUsage({
-    tenantId: auth.principal.tenantId,
-    featureCode: F69_FEATURE_CODE,
-    resourceId: created.id,
-    actorId: auth.principal.actorId,
-    unitsConsumed: 1,
-  });
-
-  const event = buildCloudEvent(F69_EVENT_TYPE, F69_EVENT_SOURCE, created.id, serializeRow(created));
-  return jsonNoStore(
-    {
-      ...serializeRow(created),
-      idempotentReplay: false,
-      event,
-      latencyMs: Number((performance.now() - startMs).toFixed(2)),
-    },
-    201,
-  );
-}
-
-export async function handleF69Get(
-  request: Request,
-  id: string,
-  deps?: F69HandlerDeps,
-): Promise<NextResponse> {
-  const startMs = performance.now();
-  const auth = await authenticateAndAuthorize(request, {
-    requiredRoles: READ_ROLES,
-    deps: deps?.authDeps,
-  });
-  if (!auth.ok) return auth.response;
-
-  const row = await getRepo(deps).findById(auth.principal.tenantId, id);
-  if (!row) {
-    return jsonNoStore(
-      { error: { code: "NOT_FOUND", message: "Rejection autopsy not found" } },
-      404,
-    );
-  }
-  return jsonNoStore(
-    { ...serializeRow(row), latencyMs: Number((performance.now() - startMs).toFixed(2)) },
-    200,
-  );
-}
-
-export async function handleF69Patch(
-  request: Request,
-  id: string,
-  deps?: F69HandlerDeps,
-): Promise<NextResponse> {
-  const startMs = performance.now();
-  const auth = await authenticateAndAuthorize(request, {
-    requiredRoles: WRITE_ROLES,
-    deps: deps?.authDeps,
-  });
-  if (!auth.ok) return auth.response;
-
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return jsonNoStore(
-      { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-      400,
-    );
-  }
-
-  const parsed = PatchRejectionAutopsySchema.safeParse(body);
-  if (!parsed.success) {
-    return jsonNoStore(
-      {
-        error: {
-          code: "VALIDATION_ERROR",
-          message: "Invalid rejection autopsy patch payload",
-          details: parsed.error.flatten(),
-        },
-      },
-      400,
-    );
-  }
-
-  const repo = getRepo(deps);
-  const existing = await repo.findById(auth.principal.tenantId, id);
-  if (!existing) {
-    return jsonNoStore(
-      { error: { code: "NOT_FOUND", message: "Rejection autopsy not found" } },
-      404,
-    );
-  }
-  if (existing.version !== parsed.data.expectedVersion) {
-    return jsonNoStore(
-      {
-        error: {
-          code: "VERSION_CONFLICT",
-          message: `Expected version ${parsed.data.expectedVersion} does not match current version ${existing.version}`,
-        },
-      },
-      409,
-    );
-  }
-
-  const nextStatus = parsed.data.status ?? existing.status;
-  const nextChecksum = computeChainedAuditChecksum(
-    existing.auditChecksum,
-    auth.principal.tenantId,
-    nextStatus,
-    existing.payloadHash,
-    deps?.hmacKey,
-  );
-
-  const updated = await repo.updateWithVersion({
-    id: existing.id,
-    tenantId: auth.principal.tenantId,
-    expectedVersion: parsed.data.expectedVersion,
-    status: nextStatus,
-    payloadHash: existing.payloadHash,
-    payloadJson: existing.payloadJson as unknown as Prisma.InputJsonValue,
-    resultJson: existing.resultJson as unknown as Prisma.InputJsonValue,
-    auditChecksum: nextChecksum,
-    degradedFallbackUsed: existing.degradedFallbackUsed,
-  });
-
-  if (!updated) {
-    return jsonNoStore(
-      { error: { code: "VERSION_CONFLICT", message: "Concurrent modification detected" } },
-      409,
-    );
-  }
-
-  const event = buildCloudEvent(F69_EVENT_TYPE, F69_EVENT_SOURCE, updated.id, serializeRow(updated));
-  return jsonNoStore(
-    { ...serializeRow(updated), event, latencyMs: Number((performance.now() - startMs).toFixed(2)) },
-    200,
-  );
-}
-
-export async function handleF69Delete(
-  request: Request,
-  id: string,
-  deps?: F69HandlerDeps,
-): Promise<NextResponse> {
-  const startMs = performance.now();
-  const auth = await authenticateAndAuthorize(request, {
-    requiredRoles: WRITE_ROLES,
-    deps: deps?.authDeps,
-  });
-  if (!auth.ok) return auth.response;
-
-  const deleted = await getRepo(deps).softDelete(auth.principal.tenantId, id);
-  if (!deleted) {
-    return jsonNoStore(
-      { error: { code: "NOT_FOUND", message: "Rejection autopsy not found" } },
-      404,
-    );
-  }
-
-  return jsonNoStore(
-    {
-      id,
-      status: "ARCHIVED",
-      usageRefunded: false,
-      latencyMs: Number((performance.now() - startMs).toFixed(2)),
-    },
-    200,
-  );
-}
-
-export async function handleF69Stream(
-  request: Request,
-  id: string,
-  deps?: F69HandlerDeps,
-): Promise<NextResponse> {
-  const auth = await authenticateAndAuthorize(request, {
-    requiredRoles: READ_ROLES,
-    deps: deps?.authDeps,
-  });
-  if (!auth.ok) return auth.response;
-
-  const row = await getRepo(deps).findById(auth.principal.tenantId, id);
-  if (!row) {
-    return jsonNoStore(
-      { error: { code: "NOT_FOUND", message: "Rejection autopsy not found" } },
-      404,
-    );
-  }
-
-  const event = buildCloudEvent(F69_EVENT_TYPE, F69_EVENT_SOURCE, row.id, serializeRow(row));
-  return createSseResponse([event]) as unknown as NextResponse;
-}
+export const {
+  list: handleF69List, create: handleF69Create, get: handleF69Get,
+  patch: handleF69Patch, archive: handleF69Delete, stream: handleF69Stream,
+} = handlers;
