@@ -462,6 +462,7 @@ export const BATCH01_TABS: readonly FeatureTab[] = [
   },
   {
     key: "f64",
+    page: "/prod-studio/pipeline-leverage",
     code: "R06-F64",
     label: "Pipeline Leverage",
     endpoint: "/api/v2/prod/pipeline-leverage",
