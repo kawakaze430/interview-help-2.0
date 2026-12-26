@@ -486,6 +486,7 @@ export const BATCH01_TABS: readonly FeatureTab[] = [
   },
   {
     key: "f67",
+    page: "/prod-studio/adaptive-prep-planner",
     code: "R06-F67",
     label: "Adaptive Prep Plan",
     endpoint: "/api/v2/prod/adaptive-prep-planner",
