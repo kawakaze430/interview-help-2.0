@@ -16,6 +16,7 @@ async function expectAccessible(page: Page) {
 }
 
 test("finds hiring startups with the addresses they publish, and leaves alone what it should", async ({ page }) => {
+  const initialRequests = (await fakeStartupRequests()).length;
   await page.goto("/startups");
   await expect(page.getByRole("note")).toContainText("Press Refresh to look for startups.");
   await page.getByRole("button", { name: "Refresh" }).click();
@@ -49,7 +50,7 @@ test("finds hiring startups with the addresses they publish, and leaves alone wh
   await preview.getByRole("button", { name: "Score", exact: true }).click();
   await expect(preview.getByRole("button", { name: "Score again" })).toBeVisible({ timeout: 30_000 });
   await expect(preview.getByRole("region", { name: "Why it fits" })).toContainText("Your product design roles match");
-  expect((await fakeStartupRequests()).map((request) => request.url)).not.toContain("https://canalworks.example/team");
+  expect((await fakeStartupRequests()).slice(initialRequests).map((request) => request.url)).not.toContain("https://canalworks.example/team");
   await preview.getByRole("button", { name: "Look for people's addresses" }).click();
   await expect(addresses).toContainText("lena@canalworks.example");
   await expect(preview).toContainText("People's own addresses are dropped after 14 days unless you write to this startup.");
@@ -60,9 +61,9 @@ test("finds hiring startups with the addresses they publish, and leaves alone wh
   await expect(preview.getByRole("link", { name: /^Start application/ })).toHaveCount(0);
 
   // Tulipworks' robots.txt keeps Interview Help 2.0 out, and every request says what it is.
-  const requests = await fakeStartupRequests();
+  const requests = (await fakeStartupRequests()).slice(initialRequests);
   expect(requests.filter((request) => request.url.includes("tulipworks")).map((request) => request.url)).toEqual(["https://tulipworks.example/robots.txt"]);
-  expect(requests.every((request) => /Interview Help 2.0\/[\w.-]+; \+https:\/\/github\.com\/AienTech\/dossier\/blob\/main\/PRIVACY\.md#startups/.test(request.userAgent))).toBe(true);
+  expect(requests.every((request) => /Interview Help 2\.0\/[\w.-]+; \+https:\/\/github\.com\/kawakaze430\/interview-help-2\.0\/blob\/main\/PRIVACY\.md#startups/.test(request.userAgent))).toBe(true);
   await open("Tulipworks");
   await expect(preview.getByRole("list", { name: "Addresses they publish" })).toHaveCount(0);
 

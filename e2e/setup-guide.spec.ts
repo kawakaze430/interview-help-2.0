@@ -1,10 +1,10 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 
-import { resetData, sql } from "./support";
+import { fakePings, resetData, sql } from "./support";
 
 // The setup guide (E21): it opens by itself on a fresh install, walks
-// through each step, and holds the usage ping question back until it's left.
+// through each step, and leaves telemetry off throughout.
 // Hosted AI keys aren't checked here: that would reach the vendors.
 test.beforeEach(async ({ page }) => {
   await resetData();
@@ -27,6 +27,7 @@ const freshInstall = async () => {
 
 test("opens by itself on a fresh install and walks through every step", async ({ page }) => {
   await freshInstall();
+  const pingCount = (await fakePings()).length;
   await page.goto("/");
   await expect(page).toHaveURL("/welcome");
   await expect(page.getByRole("heading", { name: "Welcome to Interview Help 2.0" })).toBeVisible();
@@ -87,13 +88,15 @@ test("opens by itself on a fresh install and walks through every step", async ({
   await expect(page.locator("input[type=file]")).toBeAttached();
   await page.getByRole("link", { name: "Skip this step →" }).click();
 
-  // Done: what's set up, and the usage ping question once the guide is behind.
+  // Completing setup must not opt into telemetry.
   await expect(page.getByRole("heading", { name: "You're all set" })).toBeVisible();
   await expect(page.getByRole("definition").filter({ hasText: "JSearch" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Fill in your profile" })).toBeVisible();
   await page.getByRole("link", { name: "Go to the dashboard" }).click();
   await expect(page).toHaveURL("/");
-  await expect(page.getByRole("dialog", { name: "Send a daily usage ping?" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Send a daily usage ping?" })).toHaveCount(0);
+  expect(await fakePings()).toHaveLength(pingCount);
 });
 
 test("opens again from Settings, and leaving it goes back to the app for good", async ({ page }) => {

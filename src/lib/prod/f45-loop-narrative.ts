@@ -1,43 +1,15 @@
 import "server-only";
 
-import { randomUUID } from "node:crypto";
-
-import type { Prisma } from "@/generated/prisma/client";
-import { NextResponse } from "next/server";
 import { z } from "zod";
-
-import {
-  authenticateAndAuthorize,
-  type ProdAuthDeps,
-  type ProdRole,
-} from "@/lib/auth/prod-guard";
-import {
-  buildCloudEvent,
-  computeChainedAuditChecksum,
-  computePayloadHash,
-  createSseResponse,
-  jsonNoStore,
-  TenantResilienceController,
-} from "@/lib/prod/batch01-kernel";
-import {
-  type FeatureStateRepository,
-  PrismaUsageLedgerRepository,
-  type ProdUsageLedgerRepository,
-} from "@/lib/prod/batch01-repositories";
-import {
-  type LoopNarrativeSessionRow,
-  PrismaLoopNarrativeSessionRepository,
-} from "@/lib/prod/batch09-repositories";
+import { prisma } from "@/lib/prisma";
+import { PrismaLoopNarrativeSessionRepository, type LoopNarrativeSessionRow } from "./batch09-repositories";
+import { practice } from "./practice";
 
 export const F45_FEATURE_CODE = "R06-F45";
 export const F45_EVENT_TYPE = "com.vitatalent.r06.multi_round_loop_narrative_threader.v1";
 export const F45_EVENT_SOURCE = "/api/v2/prod/loop-narrative";
 export const F45_JACCARD_OVERLAP_THRESHOLD = 0.6;
-const F45_GENESIS_CHECKSUM = "0".repeat(64);
 const F45_SLA_MS = 500;
-
-const READ_ROLES: readonly ProdRole[] = ["owner", "admin", "member", "viewer"];
-const WRITE_ROLES: readonly ProdRole[] = ["owner", "admin"];
 
 const STOP_WORDS = new Set([
   "the",
@@ -64,26 +36,7 @@ const STOP_WORDS = new Set([
   "across",
 ]);
 
-const DEFAULT_FRESH_STORY_BANK = [
-  {
-    storyId: "star-cross-team-incident",
-    storySummary:
-      "Led cross-team postmortem after payment queue outage and introduced automated canary rollbacks",
-    tags: ["reliability", "ownership"],
-  },
-  {
-    storyId: "star-mentorship-scale",
-    storySummary:
-      "Mentored four new engineers through onboarding and cut pull request cycle time via design reviews",
-    tags: ["leadership", "mentorship"],
-  },
-  {
-    storyId: "star-ambiguity-product-launch",
-    storySummary:
-      "Aligned product and security stakeholders on phased enterprise launch under tight regulatory deadlines",
-    tags: ["ambiguity", "execution"],
-  },
-];
+
 
 export const LoopRoundEntrySchema = z.object({
   roundNumber: z.number().int().min(1).max(5),
@@ -99,7 +52,7 @@ export const StoryBankCandidateSchema = z.object({
   tags: z.array(z.string().trim().min(1).max(64)).max(10).default([]),
 });
 
-export const CreateLoopNarrativeSchema = z.object({
+export const CreateLoopNarrativeSchema = z.strictObject({
   loopKey: z
     .string()
     .trim()
@@ -110,13 +63,6 @@ export const CreateLoopNarrativeSchema = z.object({
   candidateStoryBank: z.array(StoryBankCandidateSchema).max(50).default([]),
   simulateDegraded: z.boolean().default(false),
   targetTenantId: z.string().trim().min(1).max(128).optional(),
-});
-
-export const PatchLoopNarrativeSchema = z.object({
-  expectedVersion: z.number().int().min(1),
-  status: z.enum(["ANALYZED", "WARNED", "LOCKED", "DEGRADED_FALLBACK"]).optional(),
-  rounds: z.array(LoopRoundEntrySchema).min(1).max(25).optional(),
-  candidateStoryBank: z.array(StoryBankCandidateSchema).max(50).optional(),
 });
 
 export type LoopRoundEntry = z.infer<typeof LoopRoundEntrySchema>;
@@ -156,23 +102,10 @@ export interface LoopNarrativeAnalysisResult {
   readonly degradedFallbackUsed: boolean;
 }
 
-export interface F45HandlerDeps {
-  readonly repo?: FeatureStateRepository<
-    LoopNarrativeSessionRow,
-    { readonly loopKey: string; readonly duplicateWarningCnt: number }
-  >;
-  readonly usageLedger?: ProdUsageLedgerRepository;
-  readonly authDeps?: ProdAuthDeps;
-  readonly resilience?: TenantResilienceController;
-  readonly hmacKey?: Uint8Array;
-}
-
-const defaultResilience = new TenantResilienceController(5, 30_000, 15_000, 60, 2);
-
 export function tokenizeNarrative(text: string): Set<string> {
   const tokens = text
     .toLowerCase()
-    .split(/[^a-z0-9]+/)
+    .normalize("NFKC").split(/[^\p{L}\p{N}]+/u)
     .filter((token) => token.length >= 2 && !STOP_WORDS.has(token));
   return new Set(tokens);
 }
@@ -264,7 +197,7 @@ export function analyzeLoopNarrative(
     .sort();
 
   const candidatePool: readonly StoryBankCandidate[] =
-    input.candidateStoryBank.length > 0 ? input.candidateStoryBank : [...DEFAULT_FRESH_STORY_BANK];
+    input.candidateStoryBank;
 
   const suggestedFreshStories: FreshStorySuggestion[] = [];
   for (const candidate of candidatePool) {
@@ -305,435 +238,33 @@ export function analyzeLoopNarrative(
   };
 }
 
-function getRepo(deps?: F45HandlerDeps) {
-  return deps?.repo ?? new PrismaLoopNarrativeSessionRepository();
-}
+const handlers = practice<LoopNarrativeSessionRow, { readonly loopKey: string; readonly duplicateWarningCnt: number }, z.infer<typeof CreateLoopNarrativeSchema>>({
+  feature: F45_FEATURE_CODE,
+  source: F45_EVENT_SOURCE,
+  event: F45_EVENT_TYPE,
+  schema: CreateLoopNarrativeSchema,
+  states: ["LOCKED", "ANALYZED"],
+  roles: ["owner", "admin"],
+  repo: new PrismaLoopNarrativeSessionRepository(),
+  history: (scope, take, before) => prisma.prodLoopNarrativeSession.findMany({
+    where: { ...scope, deletedAt: null, ...(before ? { id: { lt: before } } : {}) },
+    orderBy: { id: "desc" }, take,
+  }),
+  project(input, degraded) {
+    const result = analyzeLoopNarrative(input, degraded);
+    const status = degraded
+      ? "DEGRADED_FALLBACK"
+      : result.duplicateWarningCnt > 0
+        ? "WARNED"
+        : "ANALYZED";
+    return { result, status, units: Math.max(1, input.rounds.length), fields: {
+      loopKey: input.loopKey,
+      duplicateWarningCnt: result.duplicateWarningCnt,
+    } };
+  },
+});
 
-function getLedger(deps?: F45HandlerDeps) {
-  return deps?.usageLedger ?? new PrismaUsageLedgerRepository();
-}
-
-function getResilience(deps?: F45HandlerDeps) {
-  return deps?.resilience ?? defaultResilience;
-}
-
-function serializeRow(row: LoopNarrativeSessionRow) {
-  return {
-    id: row.id,
-    tenantId: row.tenantId,
-    actorId: row.actorId,
-    status: row.status,
-    version: row.version,
-    loopKey: row.loopKey,
-    duplicateWarningCnt: row.duplicateWarningCnt,
-    result: row.resultJson,
-    auditChecksum: row.auditChecksum,
-    degradedFallbackUsed: row.degradedFallbackUsed,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
-}
-
-export async function handleF45List(
-  request: Request,
-  deps?: F45HandlerDeps,
-): Promise<NextResponse> {
-  const startMs = performance.now();
-  const auth = await authenticateAndAuthorize(request, {
-    requiredRoles: READ_ROLES,
-    deps: deps?.authDeps,
-  });
-  if (!auth.ok) return auth.response;
-
-  const resilience = getResilience(deps);
-  if (!resilience.consumeRateLimit(auth.principal.tenantId)) {
-    return jsonNoStore(
-      { error: { code: "RATE_LIMITED", message: "Tenant rate limit exceeded." } },
-      429,
-    );
-  }
-
-  const limitRaw = new URL(request.url).searchParams.get("limit");
-  const limit = limitRaw ? Math.min(Math.max(Number(limitRaw) || 50, 1), 100) : 50;
-
-  const [items, usageUnitsTotal] = await Promise.all([
-    getRepo(deps).list(auth.principal.tenantId, limit),
-    getLedger(deps).sumUsage(auth.principal.tenantId, F45_FEATURE_CODE),
-  ]);
-
-  return jsonNoStore(
-    {
-      feature: F45_FEATURE_CODE,
-      degraded: resilience.isDegraded(auth.principal.tenantId),
-      usageUnitsTotal,
-      items: items.map(serializeRow),
-      count: items.length,
-      latencyMs: Number((performance.now() - startMs).toFixed(2)),
-    },
-    200,
-  );
-}
-
-export async function handleF45Create(
-  request: Request,
-  deps?: F45HandlerDeps,
-): Promise<NextResponse> {
-  const startMs = performance.now();
-  const auth = await authenticateAndAuthorize(request, {
-    requiredRoles: WRITE_ROLES,
-    deps: deps?.authDeps,
-  });
-  if (!auth.ok) return auth.response;
-
-  const resilience = getResilience(deps);
-  if (!resilience.consumeRateLimit(auth.principal.tenantId)) {
-    return jsonNoStore(
-      {
-        error: {
-          code: "RATE_LIMITED",
-          message: "Tenant rate limit exceeded for loop narrative threading",
-        },
-      },
-      429,
-    );
-  }
-
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return jsonNoStore(
-      { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-      400,
-    );
-  }
-
-  const parsed = CreateLoopNarrativeSchema.safeParse(body);
-  if (!parsed.success) {
-    return jsonNoStore(
-      {
-        error: {
-          code: "VALIDATION_ERROR",
-          message: "Invalid loop narrative payload",
-          details: parsed.error.flatten(),
-        },
-      },
-      400,
-    );
-  }
-
-  if (parsed.data.targetTenantId && parsed.data.targetTenantId !== auth.principal.tenantId) {
-    return jsonNoStore(
-      { error: { code: "NOT_FOUND", message: "Cross-tenant resource access denied" } },
-      404,
-    );
-  }
-
-  const idempotencyKey =
-    request.headers.get("idempotency-key")?.trim() ||
-    request.headers.get("x-idempotency-key")?.trim() ||
-    randomUUID();
-  const payloadHash = computePayloadHash(parsed.data);
-  const repo = getRepo(deps);
-
-  const existing = await repo.findByIdempotencyKey(auth.principal.tenantId, idempotencyKey);
-  if (existing) {
-    if (existing.deletedAt !== null) {
-      return jsonNoStore(
-        { error: { code: "NOT_FOUND", message: "Deleted loop narrative session cannot be resurrected" } },
-        404,
-      );
-    }
-    if (existing.payloadHash !== payloadHash) {
-      return jsonNoStore(
-        {
-          error: {
-            code: "IDEMPOTENCY_CONFLICT",
-            message: "Idempotency key already used with a different payload",
-          },
-        },
-        409,
-      );
-    }
-    const event = buildCloudEvent(
-      F45_EVENT_TYPE,
-      F45_EVENT_SOURCE,
-      existing.id,
-      serializeRow(existing),
-    );
-    return jsonNoStore(
-      {
-        ...serializeRow(existing),
-        idempotentReplay: true,
-        event,
-        latencyMs: Number((performance.now() - startMs).toFixed(2)),
-      },
-      200,
-      { "x-idempotency-replayed": "true" },
-    );
-  }
-
-  const degraded = parsed.data.simulateDegraded || resilience.isDegraded(auth.principal.tenantId);
-  if (parsed.data.simulateDegraded) {
-    resilience.recordFailure(auth.principal.tenantId);
-  } else {
-    resilience.recordSuccess(auth.principal.tenantId);
-  }
-
-  const result = analyzeLoopNarrative(parsed.data, degraded);
-  const status = degraded
-    ? "DEGRADED_FALLBACK"
-    : result.duplicateWarningCnt > 0
-      ? "WARNED"
-      : "ANALYZED";
-  const auditChecksum = computeChainedAuditChecksum(
-    F45_GENESIS_CHECKSUM,
-    auth.principal.tenantId,
-    status,
-    payloadHash,
-    deps?.hmacKey,
-  );
-
-  const created = await repo.create({
-    tenantId: auth.principal.tenantId,
-    actorId: auth.principal.actorId,
-    idempotencyKey,
-    payloadHash,
-    status,
-    loopKey: parsed.data.loopKey,
-    duplicateWarningCnt: result.duplicateWarningCnt,
-    payloadJson: parsed.data as unknown as Prisma.InputJsonValue,
-    resultJson: result as unknown as Prisma.InputJsonValue,
-    auditChecksum,
-    degradedFallbackUsed: degraded,
-  });
-
-  await getLedger(deps).recordUsage({
-    tenantId: auth.principal.tenantId,
-    featureCode: F45_FEATURE_CODE,
-    resourceId: created.id,
-    actorId: auth.principal.actorId,
-    unitsConsumed: Math.max(1, parsed.data.rounds.length),
-  });
-
-  const event = buildCloudEvent(
-    F45_EVENT_TYPE,
-    F45_EVENT_SOURCE,
-    created.id,
-    serializeRow(created),
-  );
-  return jsonNoStore(
-    {
-      ...serializeRow(created),
-      idempotentReplay: false,
-      event,
-      latencyMs: Number((performance.now() - startMs).toFixed(2)),
-    },
-    201,
-  );
-}
-
-export async function handleF45Get(
-  request: Request,
-  id: string,
-  deps?: F45HandlerDeps,
-): Promise<NextResponse> {
-  const startMs = performance.now();
-  const auth = await authenticateAndAuthorize(request, {
-    requiredRoles: READ_ROLES,
-    deps: deps?.authDeps,
-  });
-  if (!auth.ok) return auth.response;
-
-  const row = await getRepo(deps).findById(auth.principal.tenantId, id);
-  if (!row) {
-    return jsonNoStore(
-      { error: { code: "NOT_FOUND", message: "Loop narrative session not found" } },
-      404,
-    );
-  }
-  return jsonNoStore(
-    { ...serializeRow(row), latencyMs: Number((performance.now() - startMs).toFixed(2)) },
-    200,
-  );
-}
-
-export async function handleF45Patch(
-  request: Request,
-  id: string,
-  deps?: F45HandlerDeps,
-): Promise<NextResponse> {
-  const startMs = performance.now();
-  const auth = await authenticateAndAuthorize(request, {
-    requiredRoles: WRITE_ROLES,
-    deps: deps?.authDeps,
-  });
-  if (!auth.ok) return auth.response;
-
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return jsonNoStore(
-      { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-      400,
-    );
-  }
-
-  const parsed = PatchLoopNarrativeSchema.safeParse(body);
-  if (!parsed.success) {
-    return jsonNoStore(
-      {
-        error: {
-          code: "VALIDATION_ERROR",
-          message: "Invalid loop narrative patch payload",
-          details: parsed.error.flatten(),
-        },
-      },
-      400,
-    );
-  }
-
-  const repo = getRepo(deps);
-  const existing = await repo.findById(auth.principal.tenantId, id);
-  if (!existing) {
-    return jsonNoStore(
-      { error: { code: "NOT_FOUND", message: "Loop narrative session not found" } },
-      404,
-    );
-  }
-  if (existing.version !== parsed.data.expectedVersion) {
-    return jsonNoStore(
-      {
-        error: {
-          code: "VERSION_CONFLICT",
-          message: `Expected version ${parsed.data.expectedVersion} does not match current version ${existing.version}`,
-        },
-      },
-      409,
-    );
-  }
-
-  const existingPayload = existing.payloadJson as unknown as CreateLoopNarrativeInput;
-  const shouldReanalyze =
-    parsed.data.rounds !== undefined || parsed.data.candidateStoryBank !== undefined;
-  const nextPayload = shouldReanalyze
-    ? {
-        ...existingPayload,
-        ...(parsed.data.rounds !== undefined ? { rounds: parsed.data.rounds } : {}),
-        ...(parsed.data.candidateStoryBank !== undefined
-          ? { candidateStoryBank: parsed.data.candidateStoryBank }
-          : {}),
-      }
-    : existingPayload;
-
-  const nextPayloadHash = shouldReanalyze ? computePayloadHash(nextPayload) : existing.payloadHash;
-  const nextResult = shouldReanalyze
-    ? analyzeLoopNarrative(nextPayload, existing.degradedFallbackUsed)
-    : (existing.resultJson as unknown as LoopNarrativeAnalysisResult);
-  const nextWarningCnt = shouldReanalyze
-    ? nextResult.duplicateWarningCnt
-    : existing.duplicateWarningCnt;
-  const nextStatus =
-    parsed.data.status ??
-    (shouldReanalyze
-      ? existing.degradedFallbackUsed
-        ? "DEGRADED_FALLBACK"
-        : nextWarningCnt > 0
-          ? "WARNED"
-          : "ANALYZED"
-      : existing.status);
-
-  const nextChecksum = computeChainedAuditChecksum(
-    existing.auditChecksum,
-    auth.principal.tenantId,
-    nextStatus,
-    nextPayloadHash,
-    deps?.hmacKey,
-  );
-
-  const updated = await repo.updateWithVersion({
-    id: existing.id,
-    tenantId: auth.principal.tenantId,
-    expectedVersion: parsed.data.expectedVersion,
-    status: nextStatus,
-    payloadHash: nextPayloadHash,
-    duplicateWarningCnt: nextWarningCnt,
-    payloadJson: nextPayload as unknown as Prisma.InputJsonValue,
-    resultJson: nextResult as unknown as Prisma.InputJsonValue,
-    auditChecksum: nextChecksum,
-    degradedFallbackUsed: existing.degradedFallbackUsed,
-  });
-
-  if (!updated) {
-    return jsonNoStore(
-      { error: { code: "VERSION_CONFLICT", message: "Concurrent modification detected" } },
-      409,
-    );
-  }
-
-  const event = buildCloudEvent(
-    F45_EVENT_TYPE,
-    F45_EVENT_SOURCE,
-    updated.id,
-    serializeRow(updated),
-  );
-  return jsonNoStore(
-    { ...serializeRow(updated), event, latencyMs: Number((performance.now() - startMs).toFixed(2)) },
-    200,
-  );
-}
-
-export async function handleF45Delete(
-  request: Request,
-  id: string,
-  deps?: F45HandlerDeps,
-): Promise<NextResponse> {
-  const startMs = performance.now();
-  const auth = await authenticateAndAuthorize(request, {
-    requiredRoles: WRITE_ROLES,
-    deps: deps?.authDeps,
-  });
-  if (!auth.ok) return auth.response;
-
-  const deleted = await getRepo(deps).softDelete(auth.principal.tenantId, id);
-  if (!deleted) {
-    return jsonNoStore(
-      { error: { code: "NOT_FOUND", message: "Loop narrative session not found" } },
-      404,
-    );
-  }
-
-  return jsonNoStore(
-    {
-      id,
-      status: "ARCHIVED",
-      usageRefunded: false,
-      latencyMs: Number((performance.now() - startMs).toFixed(2)),
-    },
-    200,
-  );
-}
-
-export async function handleF45Stream(
-  request: Request,
-  id: string,
-  deps?: F45HandlerDeps,
-): Promise<NextResponse> {
-  const auth = await authenticateAndAuthorize(request, {
-    requiredRoles: READ_ROLES,
-    deps: deps?.authDeps,
-  });
-  if (!auth.ok) return auth.response;
-
-  const row = await getRepo(deps).findById(auth.principal.tenantId, id);
-  if (!row) {
-    return jsonNoStore(
-      { error: { code: "NOT_FOUND", message: "Loop narrative session not found" } },
-      404,
-    );
-  }
-
-  const event = buildCloudEvent(F45_EVENT_TYPE, F45_EVENT_SOURCE, row.id, serializeRow(row));
-  return createSseResponse([event]) as unknown as NextResponse;
-}
+export const {
+  list: handleF45List, create: handleF45Create, get: handleF45Get,
+  patch: handleF45Patch, archive: handleF45Delete, stream: handleF45Stream,
+} = handlers;

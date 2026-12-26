@@ -19,7 +19,7 @@ import {
   handleF45Stream,
 } from "@/lib/prod/f45-loop-narrative";
 
-const TEST_HMAC = new Uint8Array(32).fill(45);
+const TEST_HMAC = crypto.getRandomValues(new Uint8Array(32));
 
 function makeAuthDeps(
   role: "owner" | "admin" | "member" | "viewer" = "owner",
@@ -344,6 +344,7 @@ describe("R06-F45 Multi-Round Loop Narrative Threader", () => {
 
   it("enforces rate limits (429) and degraded < 500ms fallback mode", async () => {
     const resilience = new TenantResilienceController(2, 30_000, 15_000, 1, 1);
+    resilience.setDegraded("tenant-a", true);
     const deps = {
       repo: makeFakeRepo(),
       usageLedger: makeFakeLedger(),
@@ -356,7 +357,7 @@ describe("R06-F45 Multi-Round Loop Narrative Threader", () => {
       new Request("https://app.test/api/v2/prod/loop-narrative", {
         method: "POST",
         headers: { "content-type": "application/json", "idempotency-key": "deg-1" },
-        body: JSON.stringify({ ...VALID_PAYLOAD, simulateDegraded: true }),
+        body: JSON.stringify({ ...VALID_PAYLOAD, simulateDegraded: false }),
       }),
       deps,
     );

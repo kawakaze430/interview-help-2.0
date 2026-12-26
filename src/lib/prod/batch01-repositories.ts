@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { Prisma } from "@/generated/prisma/client";
+import { studioContext } from "./context";
 import { prisma } from "@/lib/prisma";
 
 export interface ProdStateRow {
@@ -69,7 +70,13 @@ export class PrismaUsageLedgerRepository implements ProdUsageLedgerRepository {
     actorId: string;
     unitsConsumed: number;
   }): Promise<void> {
-    await this.db.prodUsageLedger.create({ data: input });
+    const scope = studioContext.getStore();
+    if (scope && (input.tenantId !== scope.tenantId || input.actorId !== scope.actorId ||
+        input.featureCode !== scope.feature || scope.meteredId)) {
+      throw new Error("Usage scope mismatch");
+    }
+    await this.db.prodUsageLedger.create({ data: { ...input, operation: scope?.operation ?? "create" } });
+    if (scope) scope.meteredId = input.resourceId;
   }
 
   async sumUsage(tenantId: string, featureCode: string): Promise<number> {

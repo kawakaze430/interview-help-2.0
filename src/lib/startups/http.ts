@@ -13,9 +13,8 @@ import { appVersion } from "@/lib/version";
 // (DOSSIER_JOBS_TEST_BASE_URL/startups/<host>/<path>).
 
 const STARTUPS_INFO_URL = "https://github.com/kawakaze430/interview-help-2.0/blob/main/PRIVACY.md#startups";
-export const STARTUPS_USER_AGENT = `Mozilla/5.0 (compatible; Interview Help 2.0/${appVersion}; +${STARTUPS_INFO_URL})`;
-/** The product token robots.txt rules name. */
-export const ROBOTS_TOKEN = "dossier";
+export const ROBOTS_TOKEN = "Interview Help 2.0";
+export const STARTUPS_USER_AGENT = `Mozilla/5.0 (compatible; ${ROBOTS_TOKEN}/${appVersion}; +${STARTUPS_INFO_URL})`;
 
 const TIMEOUT_MS = 20_000;
 const MAX_BYTES = 5 * 1024 * 1024;
