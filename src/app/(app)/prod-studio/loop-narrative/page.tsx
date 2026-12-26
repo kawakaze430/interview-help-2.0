@@ -12,13 +12,17 @@ export default function LoopNarrative() {
     description="Track what each interviewer heard. Reuse the same story ID for the same event, even if you tell it differently."
     initial={() => ({ loopKey: "", rounds: [blank(1)], candidateStoryBank: [], simulateDegraded: false })}
     label={d => d.loopKey}
-    renderResult={r => <>
+    renderResult={(r, saved) => <>
       <p>{r.uniqueStoriesUsed} distinct stories · {r.roundsCovered.length} rounds</p>
       <h3 className="font-medium">{r.duplicateWarningCnt} cross-round warnings</h3>
       {r.duplicateWarnings.map((warning, i) => <p key={i} className="rounded border-l-4 border-amber-500 p-3">
         {warning.interviewerA} → {warning.interviewerB} · {warning.message}
       </p>)}
       <p>Repeated metrics · {r.reusedMetrics.join(", ") || "None"}</p>
+      {saved.reuseReason && <p>Reason for reuse · {saved.reuseReason}</p>}
+      {!!r.history?.length && <details><summary>Earlier reviews</summary>
+        {r.history.map(v => <p key={v.version}>Revision {v.version} · {v.duplicateCount} warnings · {v.reusedMetrics} repeated metrics{v.reason && " · " + v.reason}</p>)}
+      </details>}
       {r.suggestedFreshStories.map(story => <p key={story.storyId}>Try {story.storyId} · {story.storySummary}</p>)}
     </>}>
     {({ draft: d, change }) => <>
@@ -43,6 +47,9 @@ export default function LoopNarrative() {
       })}
       <button type="button" className={action} disabled={d.rounds.length >= 25}
         onClick={() => change({ rounds: [...d.rounds, blank(Math.min(5, d.rounds.at(-1)!.roundNumber + 1))] })}>Add round</button>
+      <Field label="Reason for intentional reuse (optional)" value={d.reuseReason ?? ""} maxLength={500}
+        onChange={reuseReason => change({ reuseReason })}/>
+      <p className="text-sm">You can save an intentional repeat. Warnings stay visible. The last 25 review summaries are retained.</p>
       <details className="space-y-3"><summary>Alternative stories</summary>
         {d.candidateStoryBank.map((story, i) => {
           const update = (patch: Partial<typeof story>) => change({ candidateStoryBank: d.candidateStoryBank.map((s, j) => i === j ? { ...s, ...patch } : s) });

@@ -33,7 +33,7 @@ export function practice<Row extends ProdStateRow, Fields extends object, Form e
   states: readonly string[];
   repo: FeatureStateRepository<Row, Fields>;
   history: (scope: Scope, limit: number, before?: string) => Promise<Row[]>;
-  project: (input: Form, degraded: boolean) => { result: object; fields: Fields; status: string; units: number };
+  project: (input: Form, degraded: boolean, previous?: Row) => { result: object; fields: Fields; status: string; units: number };
 }) {
   type Deps = PracticeDeps<Row, Fields>;
   const read = ["owner", "admin", "member", "viewer"] as const;
@@ -114,7 +114,7 @@ export function practice<Row extends ProdStateRow, Fields extends object, Form e
       }
     }
     const degraded = control.isDegraded(tenantId);
-    const projection = spec.project(input, degraded);
+    const projection = spec.project(input, degraded, current ?? undefined);
     const state = status ?? projection.status;
     const auditChecksum = computeChainedAuditChecksum(current?.auditChecksum ?? "0".repeat(64), tenantId, state, hash, deps.hmacKey);
     const values = { ...projection.fields, tenantId, status: state, payloadHash: hash, auditChecksum,

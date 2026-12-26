@@ -36,8 +36,6 @@ const STOP_WORDS = new Set([
   "across",
 ]);
 
-
-
 export const LoopRoundEntrySchema = z.object({
   roundNumber: z.number().int().min(1).max(5),
   interviewerName: z.string().trim().min(1).max(120),
@@ -60,6 +58,7 @@ export const CreateLoopNarrativeSchema = z.strictObject({
     .max(96)
     .regex(/^[a-z0-9._-]+$/i, "loopKey must be alphanumeric with ._-"),
   rounds: z.array(LoopRoundEntrySchema).min(1).max(25),
+  reuseReason: z.string().trim().max(500).optional(),
   candidateStoryBank: z.array(StoryBankCandidateSchema).max(50).default([]),
   simulateDegraded: z.boolean().default(false),
   targetTenantId: z.string().trim().min(1).max(128).optional(),
@@ -88,7 +87,15 @@ export interface FreshStorySuggestion {
   readonly maxOverlapWithUsed: number;
 }
 
+type PriorReview = {
+  version: number;
+  duplicateCount: number;
+  reusedMetrics: number;
+  reason: string;
+};
+
 export interface LoopNarrativeAnalysisResult {
+  readonly history?: readonly PriorReview[];
   readonly loopKey: string;
   readonly totalEntries: number;
   readonly roundsCovered: readonly number[];
@@ -138,7 +145,7 @@ export function analyzeLoopNarrative(
       const b = sortedRounds[j]!;
       if (a.roundNumber === b.roundNumber) continue;
 
-      const sameId = a.storyId.toLowerCase() === b.storyId.toLowerCase();
+      const sameId = a.storyId.normalize("NFKC").toLowerCase() === b.storyId.normalize("NFKC").toLowerCase();
       if (sameId) {
         duplicateWarnings.push({
           roundA: a.roundNumber,
@@ -196,8 +203,7 @@ export function analyzeLoopNarrative(
     .map(([metric]) => metric)
     .sort();
 
-  const candidatePool: readonly StoryBankCandidate[] =
-    input.candidateStoryBank;
+  const candidatePool = input.candidateStoryBank;
 
   const suggestedFreshStories: FreshStorySuggestion[] = [];
   for (const candidate of candidatePool) {
@@ -250,8 +256,15 @@ const handlers = practice<LoopNarrativeSessionRow, { readonly loopKey: string; r
     where: { ...scope, deletedAt: null, ...(before ? { id: { lt: before } } : {}) },
     orderBy: { id: "desc" }, take,
   }),
-  project(input, degraded) {
-    const result = analyzeLoopNarrative(input, degraded);
+  project(input, degraded, previous) {
+    const prior = previous?.resultJson as LoopNarrativeAnalysisResult | undefined;
+    const history = prior && previous ? [...(prior.history ?? []), {
+      version: previous.version,
+      duplicateCount: prior.duplicateWarningCnt,
+      reusedMetrics: prior.reusedMetrics.length,
+      reason: (previous.payloadJson as CreateLoopNarrativeInput).reuseReason ?? "",
+    }].slice(-25) : [];
+    const result = { ...analyzeLoopNarrative(input, degraded), history };
     const status = degraded
       ? "DEGRADED_FALLBACK"
       : result.duplicateWarningCnt > 0

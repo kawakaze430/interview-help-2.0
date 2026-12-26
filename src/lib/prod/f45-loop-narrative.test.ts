@@ -392,7 +392,7 @@ it("keeps saved rounds private to their author, rejects bad cursors and returns 
   const bad = await handleF45List(new Request(url + "?limit=1.5"), deps);
   expect(bad.status).toBe(400);
   expect((await handleF45List(new Request(url + "?before=.."), deps)).status).toBe(400);
-  const body = { ...VALID_PAYLOAD, candidateStoryBank: [] };
+  const body = { ...VALID_PAYLOAD, candidateStoryBank: [], reuseReason: "Requested follow-up" };
   const create = (key: string) => handleF45Create(new Request(url, {
     method: "POST", body: JSON.stringify(body), headers: { "idempotency-key": key },
   }), deps);
@@ -412,7 +412,9 @@ it("keeps saved rounds private to their author, rejects bad cursors and returns 
   expect((await patch({ expectedVersion: 1 })).status).toBe(400);
   expect((await patch({ expectedVersion: 1, status: "INVALID" })).status).toBe(400);
   expect((await patch({ expectedVersion: 1, rounds: body.rounds.slice(0, 1) })).status).toBe(200);
-  expect((await (await handleF45Get(new Request(url), saved.id, deps)).json()).duplicateWarningCnt).toBe(0);
+  const revised = await (await handleF45Get(new Request(url), saved.id, deps)).json();
+  expect(revised.duplicateWarningCnt).toBe(0);
+  expect(revised.result.history[0]).toMatchObject({ version: 1, reason: "Requested follow-up", duplicateCount: saved.duplicateWarningCnt });
   expect((await create("second")).status).toBe(201);
   const first = await (await handleF45List(new Request(url + "?limit=1"), deps)).json();
   expect(first.next).toBe(saved.id);
