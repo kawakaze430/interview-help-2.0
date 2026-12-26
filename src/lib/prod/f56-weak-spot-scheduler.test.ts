@@ -427,3 +427,16 @@ it("preserves a local review hour over daylight changes and checks snooze orderi
   expect(CreateWeakSpotScheduleSchema.safeParse({ ...VALID_PAYLOAD, timeZone: "unknown/zone" }).success).toBe(false);
   expect(CreateWeakSpotScheduleSchema.safeParse({ ...VALID_PAYLOAD, drills: [{ ...VALID_PAYLOAD.drills[0], snoozeUntil: VALID_PAYLOAD.interviewDateIso }] }).success).toBe(false);
 });
+
+it("does not move an urgent review before the current time or an explicit deferral", async () => {
+  const { CreateWeakSpotScheduleSchema } = await import("./f56-weak-spot-scheduler");
+  const drill = VALID_PAYLOAD.drills[0];
+  const interviewDateIso = "2030-03-11T12:00:00.000Z";
+  const now = Date.parse("2030-03-11T11:30:00.000Z");
+  const draft = { ...VALID_PAYLOAD, interviewDateIso, drills: [drill] };
+  expect(computeWeakSpotSchedule(draft, false, now).scheduledDrills[0].nextReviewAt).toBe(new Date(now).toISOString());
+  const snoozeUntil = "2030-03-11T11:45:00.000Z";
+  const deferred = computeWeakSpotSchedule({ ...draft, drills: [{ ...drill, snoozeUntil }] }, false, now);
+  expect(deferred.scheduledDrills[0].nextReviewAt).toBe(snoozeUntil);
+  expect(CreateWeakSpotScheduleSchema.safeParse({ ...draft, drills: [{ ...drill, reviewedAt: interviewDateIso }] }).success).toBe(false);
+});

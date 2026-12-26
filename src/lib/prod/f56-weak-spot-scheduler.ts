@@ -38,8 +38,9 @@ export const CreateWeakSpotScheduleSchema = z.strictObject({
   simulateDegraded: z.boolean().default(false),
   targetTenantId: z.string().trim().min(1).max(128).optional(),
 }).refine(d => d.drills.every(x =>
-  !x.snoozeUntil || (Date.parse(x.snoozeUntil) < Date.parse(d.interviewDateIso) &&
-    (!x.reviewedAt || Date.parse(x.snoozeUntil) > Date.parse(x.reviewedAt)))), "Defer a drill only between the attempt and the interview.");
+  (!x.reviewedAt || Date.parse(x.reviewedAt) < Date.parse(d.interviewDateIso)) &&
+  (!x.snoozeUntil || (Date.parse(x.snoozeUntil) < Date.parse(d.interviewDateIso) &&
+    (!x.reviewedAt || Date.parse(x.snoozeUntil) > Date.parse(x.reviewedAt))))), "Keep attempts and deferrals in order before the interview.");
 
 export type CreateWeakSpotScheduleInput = z.infer<typeof CreateWeakSpotScheduleSchema>;
 
@@ -99,7 +100,7 @@ export function computeWeakSpotSchedule(
   referenceNowMs?: number,
 ): WeakSpotScheduleResult {
   const interviewMs = Date.parse(input.interviewDateIso);
-  const baseMs = referenceNowMs ?? Math.min(Date.now(), interviewMs - DAY_MS);
+  const baseMs = Math.min(referenceNowMs ?? Date.now(), interviewMs - 1);
 
   const scheduledDrills: ScheduledDrillItem[] = input.drills.map((drill) => {
     const qualityScore = Math.min(5, Math.max(0, Math.round(drill.scorePct / 20)));
@@ -138,7 +139,7 @@ export function computeWeakSpotSchedule(
     let dueMs = practiceDay(origin, intervalDays, input.timeZone);
     if (drill.snoozeUntil) dueMs = Math.max(dueMs, Date.parse(drill.snoozeUntil));
     if (Number.isFinite(interviewMs) && dueMs >= interviewMs) {
-      dueMs = Math.max(origin, interviewMs - HOUR_MS);
+      dueMs = Math.max(origin, drill.snoozeUntil ? Date.parse(drill.snoozeUntil) : 0, interviewMs - HOUR_MS);
     }
 
     return {
