@@ -30,7 +30,7 @@ const expectAccessibleSidebar = async (page: Page) => {
 
 test.beforeAll(resetData);
 // Other specs see no notice.
-test.afterAll(() => sql(`DELETE FROM "Setting" WHERE key IN ('latestVersion', 'latestVersionUrl', 'updateDismissed')`));
+test.afterAll(() => sql(`DELETE FROM "Setting" WHERE key IN ('latestVersion', 'latestVersionUrl', 'updateDismissed', 'updateCheck')`));
 
 test("says a newer release is out until Not now, and again for the next one", async ({ page, context, baseURL }) => {
   await found(release("99.0.0"));
@@ -43,7 +43,12 @@ test("says a newer release is out until Not now, and again for the next one", as
 
   await page.goto("/settings?section=about");
   await expect(page.getByText("Version 99.0.0 is available.")).toBeVisible();
-  await expect(page.getByRole("switch", { name: "Check for updates daily" })).toHaveAttribute("aria-checked", "true");
+  const daily = page.getByRole("switch", { name: "Check for updates daily" });
+  await expect(daily).toHaveAttribute("aria-checked", "false");
+  await daily.click();
+  await expect.poll(async () => (await sql<{ value: string }>(`SELECT value FROM "Setting" WHERE key = 'updateCheck'`))[0]?.value).toBe("true");
+  await page.reload();
+  await expect(daily).toHaveAttribute("aria-checked", "true");
 
   await notice.getByRole("button", { name: "Not now" }).click();
   await expect(notice).toBeHidden();

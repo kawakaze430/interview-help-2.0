@@ -21,7 +21,7 @@ import {
   handleF56Stream,
 } from "@/lib/prod/f56-weak-spot-scheduler";
 
-const TEST_HMAC = new Uint8Array(32).fill(56);
+const TEST_HMAC = crypto.getRandomValues(new Uint8Array(32));
 
 function makeAuthDeps(
   role: "owner" | "admin" | "member" | "viewer" = "owner",
@@ -372,6 +372,7 @@ describe("R06-F56 Spaced-Repetition Weak-Spot Scheduler", () => {
 
   it("enforces rate limits (429) and degraded < 500ms fallback mode", async () => {
     const resilience = new TenantResilienceController(2, 30_000, 15_000, 1, 1);
+    resilience.setDegraded("tenant-a", true);
     const deps = {
       repo: makeFakeRepo(),
       usageLedger: makeFakeLedger(),
@@ -385,7 +386,7 @@ describe("R06-F56 Spaced-Repetition Weak-Spot Scheduler", () => {
       new Request("https://app.test/api/v2/prod/weak-spot-scheduler", {
         method: "POST",
         headers: { "content-type": "application/json", "idempotency-key": "deg-1" },
-        body: JSON.stringify({ ...VALID_PAYLOAD, simulateDegraded: true }),
+        body: JSON.stringify({ ...VALID_PAYLOAD, simulateDegraded: false }),
       }),
       deps,
     );
@@ -407,4 +408,22 @@ describe("R06-F56 Spaced-Repetition Weak-Spot Scheduler", () => {
     );
     expect(limited.status).toBe(429);
   });
+});
+
+it("pins interval calculations to the attempt and bounds all reviews by the interview", () => {
+  const attempt = { ...VALID_PAYLOAD.drills[0], reviewedAt: "2026-12-28T14:00:00.000Z", scorePct: 69 };
+  const plan = computeWeakSpotSchedule({ ...VALID_PAYLOAD, drills: [attempt] }, false);
+  expect(plan.scheduledDrills[0].nextReviewAt).toBe("2026-12-28T15:00:00.000Z");
+  expect(plan.scheduledDrills[0].repetitions).toBe(0);
+  expect(plan.dailyMicroDrillQueue.totalMinutes).toBeLessThanOrEqual(10);
+});
+
+it("preserves a local review hour over daylight changes and checks snooze ordering", async () => {
+  const { practiceDay, CreateWeakSpotScheduleSchema } = await import("./f56-weak-spot-scheduler");
+  const zone = "America/New_York";
+  expect(new Date(practiceDay(Date.parse("2026-03-07T15:00:00Z"), 1, zone)).toISOString()).toBe("2026-03-08T14:00:00.000Z");
+  expect(new Date(practiceDay(Date.parse("2026-10-31T14:00:00Z"), 1, zone)).toISOString()).toBe("2026-11-01T15:00:00.000Z");
+  expect(CreateWeakSpotScheduleSchema.safeParse({ ...VALID_PAYLOAD, timeZone: zone }).success).toBe(true);
+  expect(CreateWeakSpotScheduleSchema.safeParse({ ...VALID_PAYLOAD, timeZone: "unknown/zone" }).success).toBe(false);
+  expect(CreateWeakSpotScheduleSchema.safeParse({ ...VALID_PAYLOAD, drills: [{ ...VALID_PAYLOAD.drills[0], snoozeUntil: VALID_PAYLOAD.interviewDateIso }] }).success).toBe(false);
 });
