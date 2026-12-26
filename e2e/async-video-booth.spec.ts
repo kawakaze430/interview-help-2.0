@@ -1,15 +1,21 @@
 import { expect, test } from "@playwright/test";
 
-test.use({ launchOptions: { args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] } });
+test.use({ permissions: ["camera", "microphone"], launchOptions: { args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] } });
 test.setTimeout(90000);
 
 test("a single device take remains local while a transcript is scored", async ({ page }) => {
-  await page.goto("/prod-studio");
+  const studio = await page.goto("/prod-studio");
+  expect(studio?.headers()["permissions-policy"]).toContain("camera=(), microphone=()");
+  expect(studio?.headers()["content-security-policy"]).not.toContain("media-src");
   const setup = page.getByRole("button", { name: "Create workspace" });
   const link = page.locator('a[href="/prod-studio/async-video-booth"]');
   await expect(setup.or(link)).toBeVisible();
   if (await setup.isVisible()) await setup.click();
+  const documentResponse = page.waitForResponse(r => r.request().isNavigationRequest() && r.url().endsWith("/async-video-booth"));
   await link.click();
+  const headers = (await documentResponse).headers();
+  expect(headers["permissions-policy"]).toContain("camera=(self), microphone=(self)");
+  expect(headers["content-security-policy"]).toContain("media-src 'self' blob:");
   await expect(page.getByRole("button", { name: "New entry" })).toBeEnabled();
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const sent: string[] = [];
