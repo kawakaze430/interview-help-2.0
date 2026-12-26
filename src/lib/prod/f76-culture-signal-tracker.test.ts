@@ -18,7 +18,7 @@ import {
   handleF76Stream,
 } from "@/lib/prod/f76-culture-signal-tracker";
 
-const TEST_HMAC = new Uint8Array(32).fill(76);
+const TEST_HMAC = crypto.getRandomValues(new Uint8Array(32));
 
 function makeAuthDeps(
   role: "owner" | "admin" | "member" | "viewer" = "owner",
@@ -386,6 +386,7 @@ describe("R06-F76 Reverse-Interview & Culture-Signal Tracker", () => {
 
   it("enforces rate limits (429) and degraded fallback mode", async () => {
     const resilience = new TenantResilienceController(2, 30_000, 15_000, 1, 1);
+    resilience.setDegraded("tenant-a", true);
     const deps = {
       repo: makeFakeRepo(),
       usageLedger: makeFakeLedger(),
@@ -398,7 +399,7 @@ describe("R06-F76 Reverse-Interview & Culture-Signal Tracker", () => {
       new Request("https://app.test/api/v2/prod/culture-signal-tracker", {
         method: "POST",
         headers: { "content-type": "application/json", "idempotency-key": "deg-1" },
-        body: JSON.stringify({ ...VALID_PAYLOAD, simulateDegraded: true }),
+        body: JSON.stringify({ ...VALID_PAYLOAD, simulateDegraded: false }),
       }),
       deps,
     );
@@ -417,4 +418,18 @@ describe("R06-F76 Reverse-Interview & Culture-Signal Tracker", () => {
     );
     expect(limited.status).toBe(429);
   });
+});
+
+it("rejects duplicate normalized names before ranking a selection", async () => {
+  const { CreateCultureMatrixSchema } = await import("./f76-culture-signal-tracker");
+  const sample = VALID_PAYLOAD.companies[0];
+  expect(CreateCultureMatrixSchema.safeParse({ companies: [sample, { ...sample, companyName: " ACME   CLOUD " }] }).success).toBe(false);
+});
+
+it("changes the evidence fingerprint after correcting a note even at the same score", () => {
+  const sample = VALID_PAYLOAD.companies[0];
+  const original = computeCultureSignalMatrix([sample], false);
+  const changed = computeCultureSignalMatrix([{ ...sample, interviewerResponses: sample.interviewerResponses.map(r => ({ ...r, answer: r.answer + " corrected" })) }], false);
+  expect(original.topCultureScorePct).toBe(changed.topCultureScorePct);
+  expect(original.matrixDigestSha256).not.toBe(changed.matrixDigestSha256);
 });

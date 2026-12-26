@@ -154,6 +154,13 @@ function authError(status: 401 | 403, code: string, message: string): NextRespon
   );
 }
 
+// A credential grants at most the permissions retained by its active member.
+function effectiveRoles(grants: unknown, member: TenantMembershipRecord | null): ProdRole[] {
+  if (!member || member.status !== "active") return [];
+  const allowed = parseRoles(member.roles);
+  return parseRoles(grants).filter(role => allowed.includes(role));
+}
+
 const DEFAULT_DEPS: ProdAuthDeps = {
   findApiKeyByHash: async (lookupHash) => {
     const record = await prisma.prodApiKey.findUnique({
@@ -167,10 +174,13 @@ const DEFAULT_DEPS: ProdAuthDeps = {
         expiresAt: true,
       },
     });
-    return record;
+    if (!record) return null;
+    const member = await DEFAULT_DEPS.findSessionMembership(record.actorId, record.tenantId);
+    return { ...record, roles: effectiveRoles(record.roles, member) };
   },
   findSessionMembership: async (actorId, requestedTenantId) => {
-    const record = await prisma.prodTenantMembership.findFirst({
+    const records = await prisma.prodTenantMembership.findMany({
+      take: 2,
       where: {
         actorId,
         status: "active",
@@ -184,7 +194,7 @@ const DEFAULT_DEPS: ProdAuthDeps = {
         status: true,
       },
     });
-    return record;
+    return records.length === 1 ? records[0] : null;
   },
   getSessionFn: () => getSession(),
   getBearerSigningKey: () => deriveKey("prod-bearer"),
@@ -227,6 +237,12 @@ export async function authenticateAndAuthorize(
 
   let principal: AuthenticatedPrincipal | null = null;
 
+  const hasKey = request.headers.has("x-api-key");
+  const hasAuth = request.headers.has("authorization");
+  if ((hasKey && (!apiKeyHeader || hasAuth || apiKeyHeader.includes(",") || apiKeyHeader.length > 512)) ||
+      (hasAuth && (!/^bearer [^,\s]+$/i.test(authHeader) || authHeader.length > 4096))) {
+    return { ok: false, response: authError(401, "UNAUTHENTICATED", "Supply one valid credential.") };
+  }
   if (apiKeyHeader.length > 0) {
     const lookupHash = hashApiKey(apiKeyHeader);
     const keyRecord = await deps.findApiKeyByHash(lookupHash);
@@ -255,7 +271,8 @@ export async function authenticateAndAuthorize(
         response: authError(401, "UNAUTHENTICATED", "Invalid or expired Bearer token."),
       };
     }
-    principal = verified;
+    const member = await deps.findSessionMembership(verified.actorId, verified.tenantId);
+    principal = { ...verified, roles: effectiveRoles(verified.roles, member) };
   } else {
     const session = await deps.getSessionFn();
     if (!session) {
@@ -273,10 +290,8 @@ export async function authenticateAndAuthorize(
         ),
       };
     }
-    const membership = await deps.findSessionMembership(
-      "session-owner",
-      claimedTenantHeader || undefined,
-    );
+    // The single-owner session has no tenant selector. Refuse ambiguous memberships.
+    const membership = await deps.findSessionMembership("session-owner");
     if (!membership || membership.status !== "active") {
       return {
         ok: false,
