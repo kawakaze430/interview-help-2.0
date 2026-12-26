@@ -551,6 +551,7 @@ export const BATCH01_TABS: readonly FeatureTab[] = [
   },
   {
     key: "f76",
+    page: "/prod-studio/culture-signal-tracker",
     code: "R06-F76",
     label: "Culture Matrix",
     endpoint: "/api/v2/prod/culture-signal-tracker",
