@@ -51,7 +51,7 @@ export type Editor<T, R> = {
 
 export function PracticeEditor<T extends object, R>({ slug, title, description, initial, label, children, renderResult, saveLabel = "Save entry", validate }: {
   slug: string; title: string; description: string; initial: () => T; label: (data: T) => string;
-  children: (editor: Editor<T, R>) => ReactNode; renderResult: (result: R, saved: T) => ReactNode;
+  children: (editor: Editor<T, R>) => ReactNode; renderResult: (result: R, saved: T, record: { id: string; dirty: boolean }) => ReactNode;
   saveLabel?: string; validate?: (draft: T) => string | undefined;
 }) {
   const url = "/api/v2/prod/" + slug;
@@ -183,7 +183,7 @@ export function PracticeEditor<T extends object, R>({ slug, title, description, 
         {saved && <section className={panel} aria-label="Saved results">
           <h2 className="font-semibold">Results · revision {saved.version}</h2>
           {saved.degradedFallbackUsed && <p role="alert">Limited analysis. Retry when service recovers.</p>}
-          {renderResult(saved.result as R, saved.input as T)}
+          {renderResult(saved.result as R, saved.input as T, { id: saved.id, dirty })}
         </section>}
       </div>
     </div>

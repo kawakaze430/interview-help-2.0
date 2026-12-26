@@ -501,6 +501,7 @@ export const BATCH01_TABS: readonly FeatureTab[] = [
   },
   {
     key: "f69",
+    page: "/prod-studio/rejection-autopsy",
     code: "R06-F69",
     label: "Rejection Autopsy",
     endpoint: "/api/v2/prod/rejection-autopsy",
