@@ -412,6 +412,7 @@ export const BATCH01_TABS: readonly FeatureTab[] = [
   },
   {
     key: "f57",
+    page: "/prod-studio/domain-case-study",
     code: "R06-F57",
     label: "Domain Case-Study",
     endpoint: "/api/v2/prod/domain-case-study",
