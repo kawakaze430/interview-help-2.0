@@ -1,64 +1,34 @@
 import "server-only";
 
-import { randomUUID } from "node:crypto";
-
-import type { Prisma } from "@/generated/prisma/client";
-import { NextResponse } from "next/server";
 import { z } from "zod";
-
-import {
-  authenticateAndAuthorize,
-  type ProdAuthDeps,
-  type ProdRole,
-} from "@/lib/auth/prod-guard";
-import {
-  buildCloudEvent,
-  computeChainedAuditChecksum,
-  computePayloadHash,
-  createSseResponse,
-  jsonNoStore,
-  sha256Hex,
-  TenantResilienceController,
-} from "@/lib/prod/batch01-kernel";
-import {
-  type FeatureStateRepository,
-  PrismaUsageLedgerRepository,
-  type ProdUsageLedgerRepository,
-} from "@/lib/prod/batch01-repositories";
-import {
-  type ExecAmbiguityDrillRow,
-  PrismaExecAmbiguityDrillRepository,
-} from "@/lib/prod/batch11-repositories";
+import { sha256Hex } from "./batch01-kernel";
+import { prisma } from "@/lib/prisma";
+import { PrismaExecAmbiguityDrillRepository, type ExecAmbiguityDrillRow } from "./batch11-repositories";
+import { practice } from "./practice";
 
 export const F53_FEATURE_CODE = "R06-F53";
 export const F53_EVENT_TYPE = "com.vitatalent.r06.staff_exec_ambiguity_probe_drills.v1";
 export const F53_EVENT_SOURCE = "/api/v2/prod/exec-ambiguity-drill";
-const F53_GENESIS_CHECKSUM = "0".repeat(64);
 export const F53_DEGRADED_SLA_MS = 500;
-
-const READ_ROLES: readonly ProdRole[] = ["owner", "admin", "member", "viewer"];
-const WRITE_ROLES: readonly ProdRole[] = ["owner", "admin", "member"];
 
 export const LevelBandSchema = z.enum(["L6_STAFF", "L7_PRINCIPAL", "DIRECTOR", "VP"]);
 export type LevelBand = z.infer<typeof LevelBandSchema>;
 
-export const CreateExecAmbiguityDrillSchema = z.object({
+export const CreateExecAmbiguityDrillSchema = z.strictObject({
   levelBand: LevelBandSchema,
   promptText: z.string().trim().min(10).max(2000),
   clarifyingQuestions: z.array(z.string().trim().min(5).max(400)).max(20).default([]),
   proposedStrategy: z.string().trim().min(10).max(4000),
+  turns: z.array(z.strictObject({ probe: z.string().trim().min(5).max(400), answer: z.string().trim().min(10).max(1200) })).max(6).optional(),
   simulateDegraded: z.boolean().default(false),
   targetTenantId: z.string().trim().min(1).max(128).optional(),
-});
-
-export const PatchExecAmbiguityDrillSchema = z.object({
-  expectedVersion: z.number().int().min(1),
-  status: z.enum(["EVALUATED", "REVIEWED", "ARCHIVED", "DEGRADED_CACHE"]).optional(),
 });
 
 export type CreateExecAmbiguityDrillInput = z.infer<typeof CreateExecAmbiguityDrillSchema>;
 
 export interface ExecAmbiguityDrillResult {
+  readonly rubricVersion: "exec-1";
+  readonly evidence: { scope: string[]; alternatives: string[]; alignment: string[] };
   readonly levelBand: LevelBand;
   readonly promptText: string;
   readonly clarifyingQuestionsCount: number;
@@ -73,19 +43,6 @@ export interface ExecAmbiguityDrillResult {
   readonly degradedWithinSla: boolean;
   readonly degradedFallbackUsed: boolean;
 }
-
-export interface F53HandlerDeps {
-  readonly repo?: FeatureStateRepository<
-    ExecAmbiguityDrillRow,
-    { readonly levelBand: string; readonly overallScorePct: number }
-  >;
-  readonly usageLedger?: ProdUsageLedgerRepository;
-  readonly authDeps?: ProdAuthDeps;
-  readonly resilience?: TenantResilienceController;
-  readonly hmacKey?: Uint8Array;
-}
-
-const defaultResilience = new TenantResilienceController(5, 30_000, 15_000, 60, 2);
 
 const SCOPING_KEYWORDS: readonly string[] = [
   "scope",
@@ -149,13 +106,14 @@ const LEVEL_WEIGHTS: Record<
   VP: { scoping: 0.25, tradeoff: 0.3, alignment: 0.45 },
 };
 
+function evidence(text: string, keywords: readonly string[]) {
+  return text.split(/(?<=[.!?])\s+|\n/).filter(line =>
+    keywords.some(word => new RegExp("\\b" + word + "s?\\b", "i").test(line)),
+  ).slice(0, 3);
+}
+
 function countKeywordHits(text: string, keywords: readonly string[]): number {
-  const lower = text.toLowerCase();
-  let hits = 0;
-  for (const kw of keywords) {
-    if (lower.includes(kw)) hits += 1;
-  }
-  return hits;
+  return keywords.filter(word => new RegExp("\\b" + word + "s?\\b", "i").test(text)).length;
 }
 
 function clampPct(value: number): number {
@@ -170,11 +128,12 @@ export function evaluateExecAmbiguityDrill(
   const questions = degraded
     ? input.clarifyingQuestions.slice(0, 5)
     : input.clarifyingQuestions;
-  const questionText = questions.join(" ");
-  const strategyText = input.proposedStrategy;
+  const distinct = [...new Set(questions.map(q => q.trim().toLowerCase()))];
+  const questionText = distinct.join(" ");
+  const strategyText = [input.proposedStrategy, ...(input.turns ?? []).map(turn => turn.answer)].join("\n");
   const combinedText = `${questionText} ${strategyText}`;
 
-  const qCount = questions.length;
+  const qCount = distinct.length;
   const strongQuestionBonus = Math.min(35, qCount * 10);
   const jumpedToSolution = qCount === 0;
   const solutionJumpPenalty = jumpedToSolution ? 20 : qCount === 1 ? 8 : 0;
@@ -228,7 +187,12 @@ export function evaluateExecAmbiguityDrill(
     );
   }
 
-  const effectiveProbes = degraded ? followUpProbes.slice(0, 2) : followUpProbes;
+  const answered = new Set(input.turns?.map(turn => turn.probe));
+  const remaining = followUpProbes.filter(probe => !answered.has(probe));
+  if (!remaining.length && answered.size < 6) {
+    remaining.push("Round " + (answered.size + 1) + " · What evidence would make you reverse the decision under a tighter deadline?");
+  }
+  const effectiveProbes = answered.size >= 6 ? [] : degraded ? remaining.slice(0, 2) : remaining;
   const rubricChecksumSha256 = sha256Hex(
     [
       input.levelBand,
@@ -241,6 +205,12 @@ export function evaluateExecAmbiguityDrill(
   );
 
   return {
+    rubricVersion: "exec-1",
+    evidence: {
+      scope: evidence(combinedText, SCOPING_KEYWORDS),
+      alternatives: evidence(combinedText, TRADEOFF_KEYWORDS),
+      alignment: evidence(combinedText, ALIGNMENT_KEYWORDS),
+    },
     levelBand: input.levelBand,
     promptText: input.promptText,
     clarifyingQuestionsCount: qCount,
@@ -257,381 +227,31 @@ export function evaluateExecAmbiguityDrill(
   };
 }
 
-function getRepo(deps?: F53HandlerDeps) {
-  return deps?.repo ?? new PrismaExecAmbiguityDrillRepository();
-}
+const handlers = practice<ExecAmbiguityDrillRow, { readonly levelBand: string; readonly overallScorePct: number }, z.infer<typeof CreateExecAmbiguityDrillSchema>>({
+  feature: F53_FEATURE_CODE,
+  source: F53_EVENT_SOURCE,
+  event: F53_EVENT_TYPE,
+  schema: CreateExecAmbiguityDrillSchema,
+  states: ["REVIEWED"],
+  roles: ["owner", "admin", "member"],
+  repo: new PrismaExecAmbiguityDrillRepository(),
+  history: (scope, take, before) => prisma.prodExecAmbiguityDrill.findMany({
+    where: { ...scope, deletedAt: null, ...(before ? { id: { lt: before } } : {}) },
+    orderBy: { id: "desc" }, take,
+  }),
+  project(input, degraded) {
+    const started = performance.now();
+    const scored = evaluateExecAmbiguityDrill(input, degraded, 0);
+    const result = { ...scored, degradedWithinSla: performance.now() - started < F53_DEGRADED_SLA_MS };
+    const status = degraded ? "DEGRADED_CACHE" : "EVALUATED";
+    return { result, status, units: 1, fields: {
+      levelBand: result.levelBand,
+      overallScorePct: result.overallScorePct,
+    } };
+  },
+});
 
-function getLedger(deps?: F53HandlerDeps) {
-  return deps?.usageLedger ?? new PrismaUsageLedgerRepository();
-}
-
-function getResilience(deps?: F53HandlerDeps) {
-  return deps?.resilience ?? defaultResilience;
-}
-
-function serializeRow(row: ExecAmbiguityDrillRow) {
-  return {
-    id: row.id,
-    tenantId: row.tenantId,
-    actorId: row.actorId,
-    status: row.status,
-    version: row.version,
-    levelBand: row.levelBand,
-    overallScorePct: row.overallScorePct,
-    result: row.resultJson,
-    auditChecksum: row.auditChecksum,
-    degradedFallbackUsed: row.degradedFallbackUsed,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
-}
-
-export async function handleF53List(
-  request: Request,
-  deps?: F53HandlerDeps,
-): Promise<NextResponse> {
-  const startMs = performance.now();
-  const auth = await authenticateAndAuthorize(request, {
-    requiredRoles: READ_ROLES,
-    deps: deps?.authDeps,
-  });
-  if (!auth.ok) return auth.response;
-
-  const resilience = getResilience(deps);
-  if (!resilience.consumeRateLimit(auth.principal.tenantId)) {
-    return jsonNoStore(
-      { error: { code: "RATE_LIMITED", message: "Tenant rate limit exceeded." } },
-      429,
-    );
-  }
-
-  const limitRaw = new URL(request.url).searchParams.get("limit");
-  const limit = limitRaw ? Math.min(Math.max(Number(limitRaw) || 50, 1), 100) : 50;
-
-  const [items, usageUnitsTotal] = await Promise.all([
-    getRepo(deps).list(auth.principal.tenantId, limit),
-    getLedger(deps).sumUsage(auth.principal.tenantId, F53_FEATURE_CODE),
-  ]);
-
-  return jsonNoStore(
-    {
-      feature: F53_FEATURE_CODE,
-      degraded: resilience.isDegraded(auth.principal.tenantId),
-      usageUnitsTotal,
-      items: items.map(serializeRow),
-      count: items.length,
-      latencyMs: Number((performance.now() - startMs).toFixed(2)),
-    },
-    200,
-  );
-}
-
-export async function handleF53Create(
-  request: Request,
-  deps?: F53HandlerDeps,
-): Promise<NextResponse> {
-  const startMs = performance.now();
-  const auth = await authenticateAndAuthorize(request, {
-    requiredRoles: WRITE_ROLES,
-    deps: deps?.authDeps,
-  });
-  if (!auth.ok) return auth.response;
-
-  const resilience = getResilience(deps);
-  if (!resilience.consumeRateLimit(auth.principal.tenantId)) {
-    return jsonNoStore(
-      { error: { code: "RATE_LIMITED", message: "Tenant rate limit exceeded for ambiguity drill" } },
-      429,
-    );
-  }
-
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return jsonNoStore(
-      { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-      400,
-    );
-  }
-
-  const parsed = CreateExecAmbiguityDrillSchema.safeParse(body);
-  if (!parsed.success) {
-    return jsonNoStore(
-      {
-        error: {
-          code: "VALIDATION_ERROR",
-          message: "Invalid exec ambiguity drill payload",
-          details: parsed.error.flatten(),
-        },
-      },
-      400,
-    );
-  }
-
-  if (parsed.data.targetTenantId && parsed.data.targetTenantId !== auth.principal.tenantId) {
-    return jsonNoStore(
-      { error: { code: "NOT_FOUND", message: "Cross-tenant resource access denied" } },
-      404,
-    );
-  }
-
-  const idempotencyKey =
-    request.headers.get("idempotency-key")?.trim() ||
-    request.headers.get("x-idempotency-key")?.trim() ||
-    randomUUID();
-  const payloadHash = computePayloadHash(parsed.data);
-  const repo = getRepo(deps);
-
-  const existing = await repo.findByIdempotencyKey(auth.principal.tenantId, idempotencyKey);
-  if (existing) {
-    if (existing.deletedAt !== null) {
-      return jsonNoStore(
-        { error: { code: "NOT_FOUND", message: "Deleted exec ambiguity drill cannot be resurrected" } },
-        404,
-      );
-    }
-    if (existing.payloadHash !== payloadHash) {
-      return jsonNoStore(
-        {
-          error: {
-            code: "IDEMPOTENCY_CONFLICT",
-            message: "Idempotency key already used with a different payload",
-          },
-        },
-        409,
-      );
-    }
-    const event = buildCloudEvent(F53_EVENT_TYPE, F53_EVENT_SOURCE, existing.id, serializeRow(existing));
-    return jsonNoStore(
-      {
-        ...serializeRow(existing),
-        idempotentReplay: true,
-        event,
-        latencyMs: Number((performance.now() - startMs).toFixed(2)),
-      },
-      200,
-      { "x-idempotency-replayed": "true" },
-    );
-  }
-
-  const degraded = parsed.data.simulateDegraded || resilience.isDegraded(auth.principal.tenantId);
-  if (parsed.data.simulateDegraded) {
-    resilience.recordFailure(auth.principal.tenantId);
-  } else {
-    resilience.recordSuccess(auth.principal.tenantId);
-  }
-
-  const result = evaluateExecAmbiguityDrill(parsed.data, degraded, performance.now() - startMs);
-  const status = degraded ? "DEGRADED_CACHE" : "EVALUATED";
-  const auditChecksum = computeChainedAuditChecksum(
-    F53_GENESIS_CHECKSUM,
-    auth.principal.tenantId,
-    status,
-    payloadHash,
-    deps?.hmacKey,
-  );
-
-  const created = await repo.create({
-    tenantId: auth.principal.tenantId,
-    actorId: auth.principal.actorId,
-    idempotencyKey,
-    payloadHash,
-    status,
-    levelBand: result.levelBand,
-    overallScorePct: result.overallScorePct,
-    payloadJson: parsed.data as unknown as Prisma.InputJsonValue,
-    resultJson: result as unknown as Prisma.InputJsonValue,
-    auditChecksum,
-    degradedFallbackUsed: degraded,
-  });
-
-  await getLedger(deps).recordUsage({
-    tenantId: auth.principal.tenantId,
-    featureCode: F53_FEATURE_CODE,
-    resourceId: created.id,
-    actorId: auth.principal.actorId,
-    unitsConsumed: 1,
-  });
-
-  const event = buildCloudEvent(F53_EVENT_TYPE, F53_EVENT_SOURCE, created.id, serializeRow(created));
-  return jsonNoStore(
-    {
-      ...serializeRow(created),
-      idempotentReplay: false,
-      event,
-      latencyMs: Number((performance.now() - startMs).toFixed(2)),
-    },
-    201,
-  );
-}
-
-export async function handleF53Get(
-  request: Request,
-  id: string,
-  deps?: F53HandlerDeps,
-): Promise<NextResponse> {
-  const startMs = performance.now();
-  const auth = await authenticateAndAuthorize(request, {
-    requiredRoles: READ_ROLES,
-    deps: deps?.authDeps,
-  });
-  if (!auth.ok) return auth.response;
-
-  const row = await getRepo(deps).findById(auth.principal.tenantId, id);
-  if (!row) {
-    return jsonNoStore(
-      { error: { code: "NOT_FOUND", message: "Exec ambiguity drill not found" } },
-      404,
-    );
-  }
-  return jsonNoStore(
-    { ...serializeRow(row), latencyMs: Number((performance.now() - startMs).toFixed(2)) },
-    200,
-  );
-}
-
-export async function handleF53Patch(
-  request: Request,
-  id: string,
-  deps?: F53HandlerDeps,
-): Promise<NextResponse> {
-  const startMs = performance.now();
-  const auth = await authenticateAndAuthorize(request, {
-    requiredRoles: WRITE_ROLES,
-    deps: deps?.authDeps,
-  });
-  if (!auth.ok) return auth.response;
-
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return jsonNoStore(
-      { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-      400,
-    );
-  }
-
-  const parsed = PatchExecAmbiguityDrillSchema.safeParse(body);
-  if (!parsed.success) {
-    return jsonNoStore(
-      {
-        error: {
-          code: "VALIDATION_ERROR",
-          message: "Invalid exec ambiguity drill patch payload",
-          details: parsed.error.flatten(),
-        },
-      },
-      400,
-    );
-  }
-
-  const repo = getRepo(deps);
-  const existing = await repo.findById(auth.principal.tenantId, id);
-  if (!existing) {
-    return jsonNoStore(
-      { error: { code: "NOT_FOUND", message: "Exec ambiguity drill not found" } },
-      404,
-    );
-  }
-  if (existing.version !== parsed.data.expectedVersion) {
-    return jsonNoStore(
-      {
-        error: {
-          code: "VERSION_CONFLICT",
-          message: `Expected version ${parsed.data.expectedVersion} does not match current version ${existing.version}`,
-        },
-      },
-      409,
-    );
-  }
-
-  const nextStatus = parsed.data.status ?? existing.status;
-  const nextChecksum = computeChainedAuditChecksum(
-    existing.auditChecksum,
-    auth.principal.tenantId,
-    nextStatus,
-    existing.payloadHash,
-    deps?.hmacKey,
-  );
-
-  const updated = await repo.updateWithVersion({
-    id: existing.id,
-    tenantId: auth.principal.tenantId,
-    expectedVersion: parsed.data.expectedVersion,
-    status: nextStatus,
-    payloadHash: existing.payloadHash,
-    payloadJson: existing.payloadJson as unknown as Prisma.InputJsonValue,
-    resultJson: existing.resultJson as unknown as Prisma.InputJsonValue,
-    auditChecksum: nextChecksum,
-    degradedFallbackUsed: existing.degradedFallbackUsed,
-  });
-
-  if (!updated) {
-    return jsonNoStore(
-      { error: { code: "VERSION_CONFLICT", message: "Concurrent modification detected" } },
-      409,
-    );
-  }
-
-  const event = buildCloudEvent(F53_EVENT_TYPE, F53_EVENT_SOURCE, updated.id, serializeRow(updated));
-  return jsonNoStore(
-    { ...serializeRow(updated), event, latencyMs: Number((performance.now() - startMs).toFixed(2)) },
-    200,
-  );
-}
-
-export async function handleF53Delete(
-  request: Request,
-  id: string,
-  deps?: F53HandlerDeps,
-): Promise<NextResponse> {
-  const startMs = performance.now();
-  const auth = await authenticateAndAuthorize(request, {
-    requiredRoles: WRITE_ROLES,
-    deps: deps?.authDeps,
-  });
-  if (!auth.ok) return auth.response;
-
-  const deleted = await getRepo(deps).softDelete(auth.principal.tenantId, id);
-  if (!deleted) {
-    return jsonNoStore(
-      { error: { code: "NOT_FOUND", message: "Exec ambiguity drill not found" } },
-      404,
-    );
-  }
-
-  return jsonNoStore(
-    {
-      id,
-      status: "ARCHIVED",
-      usageRefunded: false,
-      latencyMs: Number((performance.now() - startMs).toFixed(2)),
-    },
-    200,
-  );
-}
-
-export async function handleF53Stream(
-  request: Request,
-  id: string,
-  deps?: F53HandlerDeps,
-): Promise<NextResponse> {
-  const auth = await authenticateAndAuthorize(request, {
-    requiredRoles: READ_ROLES,
-    deps: deps?.authDeps,
-  });
-  if (!auth.ok) return auth.response;
-
-  const row = await getRepo(deps).findById(auth.principal.tenantId, id);
-  if (!row) {
-    return jsonNoStore(
-      { error: { code: "NOT_FOUND", message: "Exec ambiguity drill not found" } },
-      404,
-    );
-  }
-
-  const event = buildCloudEvent(F53_EVENT_TYPE, F53_EVENT_SOURCE, row.id, serializeRow(row));
-  return createSseResponse([event]) as unknown as NextResponse;
-}
+export const {
+  list: handleF53List, create: handleF53Create, get: handleF53Get,
+  patch: handleF53Patch, archive: handleF53Delete, stream: handleF53Stream,
+} = handlers;

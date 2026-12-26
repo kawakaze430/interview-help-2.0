@@ -19,7 +19,7 @@ import {
   handleF53Stream,
 } from "@/lib/prod/f53-exec-ambiguity-drill";
 
-const TEST_HMAC = new Uint8Array(32).fill(53);
+const TEST_HMAC = crypto.getRandomValues(new Uint8Array(32));
 
 function makeAuthDeps(
   role: "owner" | "admin" | "member" | "viewer" = "owner",
@@ -348,6 +348,7 @@ describe("R06-F53 Staff/Exec Ambiguity Probe Drills", () => {
 
   it("enforces rate limits (429) and degraded <500ms cache fallback", async () => {
     const resilience = new TenantResilienceController(2, 30_000, 15_000, 1, 1);
+    resilience.setDegraded("tenant-a", true);
     const deps = {
       repo: makeFakeRepo(),
       usageLedger: makeFakeLedger(),
@@ -360,7 +361,7 @@ describe("R06-F53 Staff/Exec Ambiguity Probe Drills", () => {
       new Request("https://app.test/api/v2/prod/exec-ambiguity-drill", {
         method: "POST",
         headers: { "content-type": "application/json", "idempotency-key": "deg-1" },
-        body: JSON.stringify({ ...STRONG_PAYLOAD, simulateDegraded: true }),
+        body: JSON.stringify({ ...STRONG_PAYLOAD, simulateDegraded: false }),
       }),
       deps,
     );
@@ -386,4 +387,15 @@ describe("R06-F53 Staff/Exec Ambiguity Probe Drills", () => {
     );
     expect(limited.status).toBe(429);
   });
+});
+
+it("does not reward duplicate questions or ask an answered probe again", () => {
+  const first = evaluateExecAmbiguityDrill(WEAK_PAYLOAD, false, 0);
+  const probe = first.followUpProbes[0];
+  const next = evaluateExecAmbiguityDrill({ ...WEAK_PAYLOAD, clarifyingQuestions: ["Which goal?", "WHICH GOAL?"],
+    turns: [{ probe, answer: "Ask finance to own the cost and risk." }] }, false, 1);
+  expect(next.clarifyingQuestionsCount).toBe(1);
+  expect(next.followUpProbes).not.toContain(probe);
+  expect(next.evidence.alternatives[0]).toContain("cost");
+  expect(next.rubricVersion).toBe("exec-1");
 });
