@@ -19,7 +19,7 @@ import {
   handleF73Stream,
 } from "@/lib/prod/f73-async-video-booth";
 
-const TEST_HMAC = new Uint8Array(32).fill(73);
+const TEST_HMAC = crypto.getRandomValues(new Uint8Array(32));
 
 function makeAuthDeps(
   role: "owner" | "admin" | "member" | "viewer" = "owner",
@@ -329,6 +329,7 @@ describe("R06-F73 Async One-Way Video Screen Booth", () => {
 
   it("enforces rate limits (429) and degraded fallback mode", async () => {
     const resilience = new TenantResilienceController(2, 30_000, 15_000, 1, 1);
+    resilience.setDegraded("tenant-a", true);
     const deps = {
       repo: makeFakeRepo(),
       usageLedger: makeFakeLedger(),
@@ -341,7 +342,7 @@ describe("R06-F73 Async One-Way Video Screen Booth", () => {
       new Request("https://app.test/api/v2/prod/async-video-booth", {
         method: "POST",
         headers: { "content-type": "application/json", "idempotency-key": "deg-1" },
-        body: JSON.stringify({ ...VALID_PAYLOAD, simulateDegraded: true }),
+        body: JSON.stringify({ ...VALID_PAYLOAD, simulateDegraded: false }),
       }),
       deps,
     );
@@ -360,4 +361,9 @@ describe("R06-F73 Async One-Way Video Screen Booth", () => {
     );
     expect(limited.status).toBe(429);
   });
+});
+
+it("counts non-Latin words and keeps punctuation out of the pacing score", () => {
+  const r = evaluateAsyncVideoBooth({ ...VALID_PAYLOAD, transcript: "हमने आज 50 users जोड़े।" }, false);
+  expect(r.rubric.wordsCount).toBe(5);
 });

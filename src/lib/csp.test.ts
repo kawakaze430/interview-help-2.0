@@ -9,6 +9,7 @@ describe("contentSecurityPolicy (E11-5)", () => {
     expect(policy).toContain("default-src 'self'");
     expect(policy).toContain("frame-ancestors 'none'");
     expect(policy).toContain("object-src 'none'");
+    expect(policy.split("; ")).toContain("media-src 'self' blob:");
     expect(policy).not.toContain("unsafe-eval");
     expect(policy).not.toContain("upgrade-insecure-requests");
   });
