@@ -55,9 +55,9 @@ async function authorize(request: Request) {
   return authenticateAndAuthorize(request, { requiredRoles: roles });
 }
 
-async function bodyHash(request: Request) {
-  const reader = request.clone().body?.getReader();
-  if (!reader) return sha256Hex("");
+async function readCommand(request: Request) {
+  const reader = request.body?.getReader();
+  if (!reader) return Buffer.alloc(0);
   const chunks: Uint8Array[] = [];
   let size = 0;
   for (;;) {
@@ -69,7 +69,7 @@ async function bodyHash(request: Request) {
     }
     chunks.push(value);
   }
-  return sha256Hex(Buffer.concat(chunks).toString("base64"));
+  return Buffer.concat(chunks);
 }
 
 export async function runStudioRequest(
@@ -99,20 +99,25 @@ export async function runStudioRequest(
       (key !== null && (!key.trim() || key.length > 200 || key.includes(",")))) {
     return error("INVALID_KEY", "Use one nonempty idempotency key of up to 200 characters.", 400);
   }
-  const requestHash = change ? await bodyHash(request) : null;
-  if (change && !requestHash) return error("PAYLOAD_TOO_LARGE", "Request exceeds 2 MiB.", 413);
+  const body = change ? await readCommand(request) : undefined;
+  if (body === null) return error("PAYLOAD_TOO_LARGE", "Request exceeds 2 MiB.", 413);
+  const requestHash = body ? sha256Hex(body.toString("base64")) : null;
   const keyHash = create && key ? sha256Hex(key) : null;
-  let req = request;
-  if (keyHash) {
-    const headers = new Headers(request.headers);
-    headers.set("idempotency-key", keyHash);
-    headers.set("x-idempotency-key", keyHash);
-    req = new NextRequest(request, { headers });
-  }
 
-  // A uniqueness race can be retried only against a committed, matching receipt.
-  // Retain a separate body because the first handler may have consumed its stream.
-  const retry = keyHash ? req.clone() : null;
+  // Next.js can proxy the route request. Undici cannot use that proxy as a
+  // Request constructor input. Rebuild each write from its bounded byte copy
+  // so a uniqueness retry also receives an independent, unconsumed body.
+  const command = () => {
+    if (!body) return request;
+    const headers = new Headers(request.headers);
+    if (keyHash) {
+      headers.set("idempotency-key", keyHash);
+      headers.set("x-idempotency-key", keyHash);
+    }
+    return new NextRequest(request.url, {
+      method, headers, signal: request.signal, body: new Uint8Array(body),
+    });
+  };
   const run = async (input: NextRequest, replayOnly: boolean) =>
     db.$transaction(async tx => {
       const state = await lock(tx, scope);
@@ -143,8 +148,8 @@ export async function runStudioRequest(
     }, { maxWait: 5000, timeout: 15000 });
   const uniqueViolation = (e: unknown) => e && typeof e === "object" && "code" in e && e.code === "P2002";
   try {
-    const result = await run(req, false).catch(err => {
-      if (retry && uniqueViolation(err)) return run(new NextRequest(retry), true);
+    const result = await run(command(), false).catch(err => {
+      if (keyHash && uniqueViolation(err)) return run(command(), true);
       throw err;
     });
     if (path.stream && result.response.headers.get("content-type")?.includes("text/event-stream")) {

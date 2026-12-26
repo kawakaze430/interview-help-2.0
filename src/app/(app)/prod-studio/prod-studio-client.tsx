@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
 
@@ -10,6 +11,7 @@ interface FeatureTab {
   readonly code: string;
   readonly label: string;
   readonly endpoint: string;
+  readonly page?: string;
   readonly defaultTitle: string;
 }
 
@@ -324,6 +326,7 @@ export const BATCH01_TABS: readonly FeatureTab[] = [
   },
   {
     key: "f45",
+    page: "/prod-studio/loop-narrative",
     code: "R06-F45",
     label: "Loop Narrative",
     endpoint: "/api/v2/prod/loop-narrative",
@@ -1543,6 +1546,11 @@ export function ProdStudioClient() {
 
       <nav aria-label="Studio features" className="flex flex-wrap gap-2">
         {BATCH01_TABS.map((tab) => {
+          if (tab.page) return (
+            <Link key={tab.key} href={tab.page} prefetch={false} className="rounded border border-sky-700/40 bg-sky-500/10 px-3 py-1.5 text-sm font-medium hover:underline">
+              {tab.code}: {tab.label} →
+            </Link>
+          );
           const isSelected = tab.key === activeTab.key;
           return (
             <button
