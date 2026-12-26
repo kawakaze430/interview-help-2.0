@@ -18,7 +18,7 @@ import {
   handleF67Stream,
 } from "@/lib/prod/f67-adaptive-prep-planner";
 
-const TEST_HMAC = new Uint8Array(32).fill(67);
+const TEST_HMAC = crypto.getRandomValues(new Uint8Array(32));
 
 function makeAuthDeps(role: "owner" | "admin" | "member" | "viewer" = "owner", tenantId = "tenant-a") {
   return {
@@ -281,6 +281,7 @@ describe("R06-F67 Adaptive 7/14/30-Day Loop Prep Planner", () => {
 
   it("enforces rate limits (429) and degraded fallback mode", async () => {
     const resilience = new TenantResilienceController(2, 30_000, 15_000, 1, 1);
+    resilience.setDegraded("tenant-a", true);
     const deps = {
       repo: makeFakeRepo(),
       usageLedger: makeFakeLedger(),
@@ -293,7 +294,7 @@ describe("R06-F67 Adaptive 7/14/30-Day Loop Prep Planner", () => {
       new Request("https://app.test/api/v2/prod/adaptive-prep-planner", {
         method: "POST",
         headers: { "content-type": "application/json", "idempotency-key": "deg-1" },
-        body: JSON.stringify({ ...VALID_PAYLOAD, simulateDegraded: true }),
+        body: JSON.stringify({ ...VALID_PAYLOAD, simulateDegraded: false }),
       }),
       deps,
     );
@@ -312,4 +313,22 @@ describe("R06-F67 Adaptive 7/14/30-Day Loop Prep Planner", () => {
     );
     expect(limited.status).toBe(429);
   });
+});
+
+it("preserves completed work while filling available slots after a missed day", () => {
+  const r = generateAdaptivePrepPlan({ ...VALID_PAYLOAD, skippedDayIndices: [1, 3], completed: [
+    { dayNumber: 2, focusTopic: "Earlier milestone", allocatedMinutes: 27 },
+  ] }, false);
+  expect(r.schedule[0]).toMatchObject({ dayNumber: 2, focusTopic: "Earlier milestone", allocatedMinutes: 27 });
+  expect(r.schedule[1].dayNumber).toBe(4);
+  expect(r.schedule.at(-1)!.dateIso < VALID_PAYLOAD.interviewDateIso).toBe(true);
+});
+
+it("rejects impossible calendars and overlapping completion claims", async () => {
+  const { CreateAdaptivePrepPlanSchema } = await import("./f67-adaptive-prep-planner");
+  expect(CreateAdaptivePrepPlanSchema.safeParse({ ...VALID_PAYLOAD, horizonDays: 7, skippedDayIndices: [1, 2, 3, 4, 5, 6, 7] }).success).toBe(false);
+  expect(CreateAdaptivePrepPlanSchema.safeParse({ ...VALID_PAYLOAD, completed: [
+    { dayNumber: 3, focusTopic: "Locks", allocatedMinutes: 30 },
+  ] }).success).toBe(false);
+  expect(CreateAdaptivePrepPlanSchema.safeParse({ ...VALID_PAYLOAD, skippedDayIndices: [15] }).success).toBe(false);
 });
