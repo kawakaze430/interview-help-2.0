@@ -382,3 +382,38 @@ describe("R06-F45 Multi-Round Loop Narrative Threader", () => {
     expect(limited.status).toBe(429);
   });
 });
+
+it("keeps saved rounds private to their author, rejects bad cursors and returns only supplied alternatives", async () => {
+  const repo = makeFakeRepo();
+  const usageLedger = makeFakeLedger();
+  const authDeps = makeAuthDeps();
+  const deps = { repo, authDeps, usageLedger, hmacKey: TEST_HMAC };
+  const url = "https://app.test/api/v2/prod/loop-narrative";
+  const bad = await handleF45List(new Request(url + "?limit=1.5"), deps);
+  expect(bad.status).toBe(400);
+  expect((await handleF45List(new Request(url + "?before=.."), deps)).status).toBe(400);
+  const body = { ...VALID_PAYLOAD, candidateStoryBank: [] };
+  const create = (key: string) => handleF45Create(new Request(url, {
+    method: "POST", body: JSON.stringify(body), headers: { "idempotency-key": key },
+  }), deps);
+  expect((await create("")).status).toBe(400);
+  const saved = await (await create("first")).json();
+  expect(saved.result.suggestedFreshStories).toEqual([]);
+  expect(saved.input.rounds).toEqual(body.rounds);
+  const other = { ...deps, authDeps: { ...authDeps,
+    findSessionMembership: async () => ({ ...await authDeps.findSessionMembership(), actorId: "other" }),
+  } };
+  expect((await handleF45Get(new Request(url), saved.id, other)).status).toBe(404);
+  expect((await (await handleF45List(new Request(url), other)).json()).items).toEqual([]);
+  const patch = (update: object) => handleF45Patch(new Request(url, {
+    method: "PATCH", body: JSON.stringify(update),
+  }), saved.id, deps);
+  expect((await patch({ rounds: [] })).status).toBe(400);
+  expect((await patch({ expectedVersion: 1 })).status).toBe(400);
+  expect((await patch({ expectedVersion: 1, status: "INVALID" })).status).toBe(400);
+  expect((await patch({ expectedVersion: 1, rounds: body.rounds.slice(0, 1) })).status).toBe(200);
+  expect((await (await handleF45Get(new Request(url), saved.id, deps)).json()).duplicateWarningCnt).toBe(0);
+  expect((await create("second")).status).toBe(201);
+  const first = await (await handleF45List(new Request(url + "?limit=1"), deps)).json();
+  expect(first.next).toBe(saved.id);
+});
