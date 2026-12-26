@@ -17,7 +17,8 @@ async function rulesFor(origin: string): Promise<RobotsRules> {
   if (known && Date.now() - known.at < DAY_MS) return known.rules;
   const page = await getSitePage(`${origin}/robots.txt`, { timeoutMs: TIMEOUT_MS });
   let rules: RobotsRules;
-  if (page.ok) rules = parseRobots(page.html, ROBOTS_TOKEN);
+  // Keep honoring sites that opted out before the project was renamed.
+  if (page.ok) rules = parseRobots(page.html, ROBOTS_TOKEN, "dossier");
   // Missing (404, 410, …): nothing is off limits. Refused, failing or unreachable: everything is.
   else if (page.status && page.status >= 400 && page.status < 500 && ![401, 403, 429].includes(page.status)) rules = "all";
   else rules = "none";

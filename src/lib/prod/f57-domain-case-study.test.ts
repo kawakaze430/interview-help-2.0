@@ -22,7 +22,7 @@ import {
   handleF57Stream,
 } from "@/lib/prod/f57-domain-case-study";
 
-const TEST_HMAC = new Uint8Array(32).fill(57);
+const TEST_HMAC = crypto.getRandomValues(new Uint8Array(32));
 
 function makeAuthDeps(
   role: "owner" | "admin" | "member" | "viewer" = "owner",
@@ -279,7 +279,7 @@ describe("R06-F57 Domain Case-Study Sim", () => {
       new Request("https://app.test/api/v2/prod/domain-case-study", {
         method: "POST",
         headers: { "content-type": "application/json", "idempotency-key": "idem-f57" },
-        body: JSON.stringify({ ...VALID_PAYLOAD, verticalPack: "CLINICAL_OSCE" }),
+        body: JSON.stringify({ ...VALID_PAYLOAD, verticalPack: "CLINICAL_OSCE", caseId: "MED-01" }),
       }),
       deps,
     );
@@ -345,6 +345,7 @@ describe("R06-F57 Domain Case-Study Sim", () => {
 
   it("enforces rate limits (429) and degraded < 500ms fallback mode", async () => {
     const resilience = new TenantResilienceController(2, 30_000, 15_000, 1, 1);
+    resilience.setDegraded("tenant-a", true);
     const deps = {
       repo: makeFakeRepo(),
       usageLedger: makeFakeLedger(),
@@ -357,7 +358,7 @@ describe("R06-F57 Domain Case-Study Sim", () => {
       new Request("https://app.test/api/v2/prod/domain-case-study", {
         method: "POST",
         headers: { "content-type": "application/json", "idempotency-key": "deg-f57-1" },
-        body: JSON.stringify({ ...VALID_PAYLOAD, simulateDegraded: true }),
+        body: JSON.stringify({ ...VALID_PAYLOAD, simulateDegraded: false }),
       }),
       deps,
     );
@@ -381,4 +382,19 @@ describe("R06-F57 Domain Case-Study Sim", () => {
     );
     expect(limited.status).toBe(429);
   });
+});
+
+it("rejects mixed case and pack identities and closes at the clock boundary", async () => {
+  const { CreateDomainCaseStudySchema } = await import("./f57-domain-case-study");
+  expect(CreateDomainCaseStudySchema.safeParse({ ...VALID_PAYLOAD, caseId: "MED-01" }).success).toBe(false);
+  expect(evaluateDomainCaseStudy({ ...VALID_PAYLOAD, elapsedMin: 35 }, false).timerExpired).toBe(true);
+});
+
+it("cites only text in the response and versions the scoring snapshot", () => {
+  const a = evaluateDomainCaseStudy(VALID_PAYLOAD, false);
+  const b = evaluateDomainCaseStudy({ ...VALID_PAYLOAD, candidateAnalysis: VALID_PAYLOAD.candidateAnalysis + " Continue." }, false);
+  expect(a.rubricVersion).toBe("cases-1");
+  expect(a.citedEvidence.length).toBe(5);
+  expect(a.citedEvidence.every(c => VALID_PAYLOAD.candidateAnalysis.includes(c.quote))).toBe(true);
+  expect(a.caseSnapshotSha256).not.toBe(b.caseSnapshotSha256);
 });

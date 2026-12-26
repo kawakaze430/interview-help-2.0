@@ -4,6 +4,7 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto
 
 import { NextResponse } from "next/server";
 
+import { studioContext } from "./context";
 import { deriveKey } from "@/lib/keys";
 
 export interface CloudEventEnvelope<T> {
@@ -143,10 +144,62 @@ export function validateDagAcyclic(
 }
 
 /**
- * Per-tenant sliding-window circuit breaker (5 failures in 30s -> open for 15s)
- * plus explicit per-tenant degraded-mode set (never a global cross-tenant boolean).
+ * The HTTP boundary has already charged the shared budget. All feature handlers
+ * read the transaction's breaker decision and report the outcome on the same
+ * context. Missing or mismatched scope must never create an independent budget.
  */
 export class TenantResilienceController {
+  private readonly isolated?: IsolatedController;
+
+  constructor(maxFailures = 5, windowMs = 30_000, openDurationMs = 15_000, capacity = 60, refillPerSecond = 2) {
+    // The isolated feature unit suites call domain handlers without an HTTP request.
+    if (process.env.NODE_ENV === "test") {
+      this.isolated = new IsolatedController(maxFailures, windowMs, openDurationMs, capacity, refillPerSecond);
+    }
+  }
+
+  private scope(tenantId: string) {
+    const state = studioContext.getStore();
+    if (state && state.tenantId !== tenantId) throw new Error("Resilience scope mismatch");
+    return state;
+  }
+
+  private detached() {
+    if (!this.isolated || studioContext.getStore()) throw new Error("Studio request context required");
+    return this.isolated;
+  }
+
+  isDegraded(tenantId: string, nowMs = Date.now()): boolean {
+    return this.scope(tenantId)?.degraded ?? this.detached().isDegraded(tenantId, nowMs);
+  }
+
+  recordFailure(tenantId: string, nowMs = Date.now()): void {
+    const state = this.scope(tenantId);
+    if (state) state.failure = true;
+    else this.detached().recordFailure(tenantId, nowMs);
+  }
+
+  recordSuccess(tenantId: string): void {
+    const state = this.scope(tenantId);
+    if (state) state.failure = false;
+    else this.detached().recordSuccess(tenantId);
+  }
+
+  consumeRateLimit(tenantId: string, nowMs = Date.now()): boolean {
+    return this.scope(tenantId) ? true : this.detached().consumeRateLimit(tenantId, nowMs);
+  }
+
+  setDegraded(tenantId: string, degraded: boolean): void {
+    this.detached().setDegraded(tenantId, degraded);
+  }
+
+  resetTenant(tenantId: string): void {
+    this.detached().resetTenant(tenantId);
+  }
+}
+
+// Isolated handler fixtures own their own clocks and cannot override a live request.
+class IsolatedController {
   private readonly failures = new Map<string, number[]>();
   private readonly openUntil = new Map<string, number>();
   private readonly degradedTenants = new Set<string>();
