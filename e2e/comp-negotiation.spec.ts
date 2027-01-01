@@ -22,6 +22,17 @@ test("practice five recruiter objections and revise a counterproposal", async ({
   await button("Save revision").click();
   await expect(page.getByText(/4 objections left/)).toBeVisible();
   await expect(page.getByRole("region", { name: "Saved results" })).toBeVisible();
+  await page.getByLabel("Simulated budget increase (%)").fill("20");
+  await page.getByRole("combobox", { name: "Objection" }).selectOption("sign_on_bridge");
+  await page.getByLabel("Requested first-year package").fill("91000");
+  await page.getByLabel("Your response to the recruiter").fill("Could we bridge this with a signing payment?");
+  await button("Add negotiation turn").click();
+  await button("Save revision").click();
+  const terms = page.getByText(/Simulated first-year package/);
+  await expect(terms).toContainText("91,000");
+  await button("Accept in rehearsal").click();
+  await button("Save revision").click();
+  await expect(terms).toContainText("ACCEPTED");
   page.once("dialog", d => d.accept());
   await button("Archive").click();
   await expect(page.getByText("Archived.", { exact: true })).toBeVisible();

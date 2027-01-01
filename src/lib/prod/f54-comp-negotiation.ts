@@ -21,7 +21,7 @@ export const PushbackScenarioIdSchema = z.enum([
 
 export type PushbackScenarioId = z.infer<typeof PushbackScenarioIdSchema>;
 
-export const CreateCompNegotiationSchema = z.strictObject({
+const negotiation = z.strictObject({
   currency: z.literal("USD").optional(),
   companyName: z.string().trim().min(2).max(120).optional(),
   roleTitle: z.string().trim().min(2).max(120).optional(),
@@ -33,13 +33,79 @@ export const CreateCompNegotiationSchema = z.strictObject({
   explodingDeadlineHours: z.number().int().min(1).max(720).default(72),
   floorUsd: z.number().int().min(0).max(10000000).optional(),
   offerRevision: z.string().trim().max(200).optional(),
+  flexibilityPct: z.number().int().min(0).max(30).optional(),
+  decision: z.enum(["OPEN", "ACCEPTED", "DECLINED"]).optional(),
+  exchanges: z.array(z.strictObject({
+    scenario: PushbackScenarioIdSchema,
+    message: z.string().trim().min(8).max(1500),
+    askUsd: z.number().int().positive().max(10000000),
+  })).max(10).optional(),
   proposal: z.string().trim().max(5000).optional(),
   replies: z.partialRecord(PushbackScenarioIdSchema, z.string().trim().max(1500)).optional(),
   simulateDegraded: z.boolean().default(false),
   targetTenantId: z.string().trim().min(1).max(128).optional(),
 });
 
-export type CreateCompNegotiationInput = z.infer<typeof CreateCompNegotiationSchema>;
+export type CreateCompNegotiationInput = z.infer<typeof negotiation>;
+
+export const CreateCompNegotiationSchema = negotiation.superRefine((input, ctx) => {
+  const session = negotiate(input);
+  if (input.decision === "ACCEPTED" && session.offerUsd < (input.floorUsd ?? 0)) {
+    ctx.addIssue({ code: "custom", path: ["decision"], message: "The rehearsal offer is below your walk-away minimum." });
+  }
+  for (const [i, exchange] of (input.exchanges ?? []).entries()) {
+    if (exchange.scenario === "competing_offer_proof" && !input.competingOfferUsd) {
+      ctx.addIssue({ code: "custom", path: ["exchanges", i], message: "Enter a competing offer before using it as leverage." });
+    }
+    if (exchange.askUsd < (input.floorUsd ?? 0)) {
+      ctx.addIssue({ code: "custom", path: ["exchanges", i], message: "Keep your ask at or above your minimum." });
+    }
+  }
+});
+
+type Exchange = NonNullable<CreateCompNegotiationInput["exchanges"]>[number];
+
+interface NegotiationState {
+  offerUsd: number;
+  limitUsd: number;
+  hours: number;
+  outcome: "OPEN" | "ACCEPTED" | "DECLINED";
+  history: (Exchange & { recruiter: string; revisedUsd: number; hours: number })[];
+}
+
+// Practice policy only. The candidate sets the employer's hypothetical room to move.
+export function negotiate(input: CreateCompNegotiationInput): NegotiationState {
+  let offerUsd = Math.round(input.baseOfferUsd) + Math.round(input.equityAnnualUsd) + Math.round(input.signOnUsd);
+  const limitUsd = offerUsd + Math.round(offerUsd * (input.flexibilityPct ?? 10) / 100);
+  let hours = input.explodingDeadlineHours;
+  const history: NegotiationState["history"] = [];
+  for (const turn of input.exchanges ?? []) {
+    const remaining = Math.max(0, Math.min(turn.askUsd, limitUsd) - offerUsd);
+    let recruiter: string;
+    if (turn.scenario === "exploding_deadline") {
+      const extension = Math.min(48, 720 - hours, Math.max(0, 120 - hours));
+      hours += extension;
+      recruiter = extension ? "We can extend the review window to " + hours + " hours." : "We have no further room on the deadline.";
+    } else if (!remaining) {
+      recruiter = turn.askUsd <= offerUsd ? "That amount is already covered. Can we confirm your decision?"
+        : "This is our final budget. Would a change in timing help?";
+    } else {
+      const lever = turn.scenario === "band_cap" ? "a non-recurring bonus"
+        : turn.scenario === "equity_refresh_promise" ? "a written equity grant"
+        : turn.scenario === "sign_on_bridge" ? "a signing payment" : "a competing-offer adjustment";
+      const outside = Math.max(0, (input.competingOfferUsd ?? 0) - offerUsd);
+      const movement = turn.scenario === "competing_offer_proof"
+        ? Math.min(remaining, Math.ceil(outside))
+        : Math.ceil(remaining * (turn.scenario === "band_cap" ? 0.4 : turn.scenario === "sign_on_bridge" ? 1 : 0.65));
+      offerUsd += movement;
+      recruiter = movement ? "We can add " + formatUsd(movement) + " through " + lever + ". " +
+        (offerUsd === turn.askUsd ? "Can you accept these terms?" : "What is your next priority?")
+        : "Our current offer already matches or exceeds that alternative.";
+    }
+    history.push({ ...turn, recruiter, revisedUsd: offerUsd, hours });
+  }
+  return { offerUsd, limitUsd, hours, outcome: input.decision ?? "OPEN", history };
+}
 
 export type LeverageState =
   | "STRONG_BATNA"
@@ -59,6 +125,7 @@ export interface PushbackScenario {
 }
 
 export interface CompNegotiationResult {
+  readonly negotiation: NegotiationState;
   readonly belowFloor: boolean;
   readonly unanswered: PushbackScenarioId[];
   readonly companyName: string;
@@ -210,13 +277,15 @@ export function simulateCompNegotiation(
     return { ...scenario, candidateCounterScript:
       "The proposed first-year amount meets my target. Can we confirm the written base, vesting schedule and any repayment conditions before I decide?" };
   });
+  const session = negotiate(input);
   const scenarioManifestSha256 = sha256Hex(
-    JSON.stringify([input.offerRevision, scenarios]),
+    JSON.stringify([input.offerRevision, scenarios, session, input.replies, input.proposal]),
   );
 
   return {
-    belowFloor: yearOneTotalCompUsd < (input.floorUsd ?? 0),
-    unanswered: scenarios.map(s => s.scenarioId).filter(id => !input.replies?.[id]),
+    negotiation: session,
+    belowFloor: session.offerUsd < (input.floorUsd ?? 0),
+    unanswered: scenarios.map(s => s.scenarioId).filter(id => !input.replies?.[id] && !session.history.some(t => t.scenario === id)),
     companyName,
     roleTitle,
     baseOfferUsd,
@@ -245,7 +314,7 @@ const handlers = practice<CompNegotiationRoleplayRow, { readonly scenarioCount: 
   source: F54_EVENT_SOURCE,
   event: F54_EVENT_TYPE,
   schema: CreateCompNegotiationSchema,
-  states: ["COUNTER_SENT", "ACCEPTED", "DECLINED"],
+  states: ["COUNTER_SENT"],
   roles: ["owner", "admin", "member"],
   repo: new PrismaCompNegotiationRoleplayRepository(),
   history: (scope, take, before) => prisma.prodCompNegotiationRoleplay.findMany({
@@ -256,7 +325,8 @@ const handlers = practice<CompNegotiationRoleplayRow, { readonly scenarioCount: 
     const start = performance.now();
     const round = simulateCompNegotiation(input, degraded, 0);
     const result = { ...round, withinDegradedSla: performance.now() - start < F54_DEGRADED_SLA_MS };
-    const status = degraded ? "DEGRADED_FALLBACK" : "SIMULATED";
+    const status = degraded ? "DEGRADED_FALLBACK" : result.negotiation.outcome !== "OPEN"
+      ? result.negotiation.outcome : result.negotiation.history.length ? "COUNTER_SENT" : "SIMULATED";
     return { result, status, units: 1, fields: {
       scenarioCount: result.scenarioCount,
       targetTotalCompUsd: result.targetTotalCompUsd,
