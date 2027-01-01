@@ -38,3 +38,19 @@ test("workspace recovers from a lost request and rejects tenant overrides", asyn
   expect(denied.status()).toBe(403);
   expect(denied.headers()["cache-control"]).toContain("no-store");
 });
+
+test("Studio opens an installed exercise without invoking uninstalled sample endpoints", async ({ page }) => {
+  const calls: string[] = [];
+  page.on("request", req => { if (req.url().includes("/api/v2/prod/")) calls.push(req.url()); });
+  await page.goto("/prod-studio");
+  const setup = page.getByRole("button", { name: "Create workspace" });
+  const filter = page.getByRole("searchbox", { name: "Find a practice tool" });
+  await expect(setup.or(filter)).toBeVisible();
+  if (await setup.isVisible()) await setup.click();
+  await filter.fill("F45");
+  const feature = page.getByRole("navigation", { name: "Studio features" }).getByRole("link");
+  await expect(feature).toHaveCount(1);
+  expect(calls).toEqual([]);
+  await feature.click();
+  await expect(page.getByRole("button", { name: "New entry" })).toBeEnabled();
+});

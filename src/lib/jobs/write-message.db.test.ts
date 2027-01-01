@@ -45,15 +45,24 @@ beforeEach(async () => {
 afterAll(() => prisma().$disconnect());
 
 describe("writeMessageJob (E30-7, E30-8)", () => {
-  it("drafts a follow-up to whoever the email went to, with when it was sent", async () => {
-    const mock = new MockProvider({ reply: () => ({ subject: " Following up ", body: " Hi there. " }) });
-    provider.current = mock;
-    const draft = await writeMessageJob.run({ applicationId: "app-1", kind: "follow-up" }, context);
-    expect(draft).toMatchObject({ kind: "follow-up", to: "careers@ledgerly.example", subject: "Following up", body: "Hi there.", writtenWith: "write-message@1" });
-    expect((await prisma().application.findUniqueOrThrow({ where: { id: "app-1" } })).messageDraft).toEqual(draft);
-    const sent = JSON.stringify(mock.calls[0]);
-    expect(sent).toContain("The application was sent Mon 2 Nov.");
-    expect(sent).not.toContain("The offer:");
+  it.each([
+    ["2026-11-10T12:00:00Z", "Mon 2 Nov"],
+    ["2027-01-01T12:00:00Z", "Mon 2 Nov 2026"],
+  ])("drafts a follow-up with the correct sent date as of %s", async (now, expected) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(now));
+    try {
+      const mock = new MockProvider({ reply: () => ({ subject: " Following up ", body: " Hi there. " }) });
+      provider.current = mock;
+      const draft = await writeMessageJob.run({ applicationId: "app-1", kind: "follow-up" }, context);
+      expect(draft).toMatchObject({ kind: "follow-up", to: "careers@ledgerly.example", subject: "Following up", body: "Hi there.", writtenWith: "write-message@1" });
+      expect((await prisma().application.findUniqueOrThrow({ where: { id: "app-1" } })).messageDraft).toEqual(draft);
+      const sent = JSON.stringify(mock.calls[0]);
+      expect(sent).toContain("The application was sent " + expected + ".");
+      expect(sent).not.toContain("The offer:");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("asks for more with the offer and the posted range", async () => {

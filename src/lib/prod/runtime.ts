@@ -141,10 +141,13 @@ export async function runStudioRequest(
         await publishChange(tx, { ...scope, resourceId });
       }
       if (context.failure !== undefined && !context.degraded) await report(tx, scope, context.failure);
-      const latest = path.stream && cursor === null ? await tx.prodStudioChange.findFirst({
+      const latest = path.stream ? await tx.prodStudioChange.findFirst({
         where: { ...scope, resourceId: path.resourceId }, orderBy: { seq: "desc" },
       }) : null;
-      return { response, seq: latest?.seq ?? Number(cursor) };
+      if (path.stream && cursor !== null && Number(cursor) > (latest?.seq ?? 0)) {
+        throw new Rollback(error("INVALID_CURSOR", "Cursor is beyond the latest change.", 400));
+      }
+      return { response, seq: cursor === null ? latest?.seq ?? 0 : Number(cursor) };
     }, { maxWait: 5000, timeout: 15000 });
   const uniqueViolation = (e: unknown) => e && typeof e === "object" && "code" in e && e.code === "P2002";
   try {
@@ -178,13 +181,14 @@ async function subscribe(request: Request, path: Path, actor: AuthenticatedPrinc
   const scope = { tenantId: actor.tenantId, feature: path.feature, resourceId };
   const subscription = await feed.open(scope, signal);
   let last = seq;
+  let catchUp = true;
   return new Response(new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(encoder.encode(initial.replace(/^id: .*$/gm, "id: " + seq)));
     },
     async pull(controller) {
       try {
-        if (!await subscription.wait() || signal.aborted) {
+        if ((!catchUp && !await subscription.wait()) || signal.aborted) {
           if (!stop.signal.aborted) controller.close();
           return;
         }
@@ -203,6 +207,7 @@ async function subscribe(request: Request, path: Path, actor: AuthenticatedPrinc
           if (!stop.signal.aborted) controller.close();
           return;
         }
+        catchUp = rows.length === 50;
         if (!rows.length) controller.enqueue(encoder.encode(": keep-alive\n\n"));
         for (const row of rows) {
           last = row.seq;

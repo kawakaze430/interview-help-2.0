@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ProdStudioClient } from "./prod-studio-client";
+import { StudioDirectory } from "./studio-directory";
 
 type Key = { id: string; label: string; keyPrefix: string; expiresAt: string | null };
 type Workspace = { configured: boolean; tenantId?: string; keys: Key[] };
@@ -84,6 +84,6 @@ export function WorkspacePanel() {
         </fieldset>
       </details>}
     </section>
-    {space?.configured && <ProdStudioClient />}
+    {space?.configured && <StudioDirectory />}
   </>;
 }
