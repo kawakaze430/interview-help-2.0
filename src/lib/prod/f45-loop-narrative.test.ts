@@ -419,3 +419,16 @@ it("keeps saved rounds private to their author, rejects bad cursors and returns 
   const first = await (await handleF45List(new Request(url + "?limit=1"), deps)).json();
   expect(first.next).toBe(saved.id);
 });
+
+it("keeps previous rounds out of new inputs and compares only across active rounds", async () => {
+  const { analyzeLoopNarrative } = await import("./f45-loop-narrative");
+  const old = { roundNumber: 1, interviewerName: "Amy", storyId: "launch", storySummary: "Shipped the new client", metricsUsed: ["4 days"] };
+  const result = analyzeLoopNarrative({ loopKey: "client", rounds: [{ ...old, storyId: "LAUNCH", roundNumber: 2 }],
+    candidateStoryBank: [{ storyId: "backup", storySummary: "Designed disaster recovery", tags: [] }] }, false, [old]);
+  expect(result.totalEntries).toBe(1);
+  expect(result.comparedEntries).toBe(1);
+  expect(result.duplicateWarningCnt).toBe(1);
+  expect(result.bridge).toContain("backup");
+  expect(result.reusedMetrics).toEqual(["4 days"]);
+  expect(result.timeline?.[0].fromHistory).toBe(true);
+});

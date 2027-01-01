@@ -11,9 +11,14 @@ export default function LoopNarrative() {
     title="Interview story map" slug="loop-narrative" saveLabel="Compare rounds"
     description="Track what each interviewer heard. Reuse the same story ID for the same event, even if you tell it differently."
     initial={() => ({ loopKey: "", rounds: [blank(1)], candidateStoryBank: [], simulateDegraded: false })}
-    label={d => d.loopKey}
+    label={d => d.loopKey + " · " + d.rounds[0].interviewerName}
     renderResult={(r, saved) => <>
       <p>{r.uniqueStoriesUsed} distinct stories · {r.roundsCovered.length} rounds</p>
+      <p>{r.comparedEntries ?? 0} earlier entries compared when saved</p>
+      {r.limitedHistory && <p role="alert">Comparison includes the 50 most recent saved sessions for this loop.</p>}
+      {r.timeline && <ol aria-label="Round timeline">{r.timeline.map((event, i) =>
+        <li key={i}>Round {event.round} · {event.interviewer} · {event.story}{event.fromHistory ? " · previous session" : ""}</li>)}</ol>}
+      {r.bridge && <p>{r.bridge}</p>}
       <h3 className="font-medium">{r.duplicateWarningCnt} cross-round warnings</h3>
       {r.duplicateWarnings.map((warning, i) => <p key={i} className="rounded border-l-4 border-amber-500 p-3">
         {warning.interviewerA} → {warning.interviewerB} · {warning.message}
@@ -27,7 +32,7 @@ export default function LoopNarrative() {
     </>}>
     {({ draft: d, change }) => <>
       <Field label="Loop ID" value={d.loopKey} placeholder="company-role" onChange={loopKey => change({ loopKey })} required maxLength={96} />
-      <p className="text-sm">Use letters, numbers, dots, underscores and hyphens. Enter at least three characters.</p>
+      <p className="text-sm">Reuse a loop ID to compare rounds across saved sessions. Use letters, numbers, dots, underscores and hyphens. Enter at least three characters.</p>
       {d.rounds.map((row, i) => {
         const update = (patch: Partial<LoopRoundEntry>) => change({ rounds: d.rounds.map((r, j) => i === j ? { ...r, ...patch } : r) });
         const repeat = d.rounds.some((other, j) => j < i && other.roundNumber !== row.roundNumber &&

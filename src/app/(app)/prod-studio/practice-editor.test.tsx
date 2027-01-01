@@ -59,7 +59,7 @@ it("paginates, opens a saved draft and discards local edits only after confirmat
   render(<LoopNarrative />);
   await screen.findByText("Earlier entries");
   click("Earlier entries");
-  await screen.findByText("first-loop");
+  await screen.findByText("first-loop · Jo");
   click(/first-loop/);
   input("Loop ID", "edited");
   click("New entry");
