@@ -3,6 +3,7 @@ import "server-only";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { PrismaLoopNarrativeSessionRepository, type LoopNarrativeSessionRow } from "./batch09-repositories";
+import { studioContext, type StudioContext } from "./context";
 import { practice } from "./practice";
 
 export const F45_FEATURE_CODE = "R06-F45";
@@ -95,6 +96,10 @@ type PriorReview = {
 };
 
 export interface LoopNarrativeAnalysisResult {
+  readonly limitedHistory?: boolean;
+  readonly comparedEntries?: number;
+  readonly timeline?: readonly { round: number; interviewer: string; story: string; fromHistory: boolean }[];
+  readonly bridge?: string;
   readonly history?: readonly PriorReview[];
   readonly loopKey: string;
   readonly totalEntries: number;
@@ -131,9 +136,11 @@ export function computeTokenJaccard(a: ReadonlySet<string>, b: ReadonlySet<strin
 export function analyzeLoopNarrative(
   input: Pick<CreateLoopNarrativeInput, "loopKey" | "rounds" | "candidateStoryBank">,
   degraded: boolean,
+  earlier: readonly LoopRoundEntry[] = [],
 ): LoopNarrativeAnalysisResult {
   const start = performance.now();
-  const sortedRounds = [...input.rounds].sort(
+  const historical = new Set(earlier);
+  const sortedRounds = [...input.rounds, ...earlier].sort(
     (a, b) => a.roundNumber - b.roundNumber || a.storyId.localeCompare(b.storyId),
   );
   const tokenized = sortedRounds.map((entry) => tokenizeNarrative(entry.storySummary));
@@ -143,7 +150,7 @@ export function analyzeLoopNarrative(
     const a = sortedRounds[i]!;
     for (let j = i + 1; j < sortedRounds.length; j += 1) {
       const b = sortedRounds[j]!;
-      if (a.roundNumber === b.roundNumber) continue;
+      if (a.roundNumber === b.roundNumber || (historical.has(a) && historical.has(b))) continue;
 
       const sameId = a.storyId.normalize("NFKC").toLowerCase() === b.storyId.normalize("NFKC").toLowerCase();
       if (sameId) {
@@ -180,7 +187,7 @@ export function analyzeLoopNarrative(
     }
   }
 
-  const usedStoryIds = new Set(sortedRounds.map((entry) => entry.storyId.toLowerCase()));
+  const usedStoryIds = new Set(sortedRounds.map((entry) => entry.storyId.normalize("NFKC").toLowerCase()));
   const roundsCovered = Array.from(new Set(sortedRounds.map((entry) => entry.roundNumber))).sort(
     (a, b) => a - b,
   );
@@ -207,7 +214,7 @@ export function analyzeLoopNarrative(
 
   const suggestedFreshStories: FreshStorySuggestion[] = [];
   for (const candidate of candidatePool) {
-    if (usedStoryIds.has(candidate.storyId.toLowerCase())) continue;
+    if (usedStoryIds.has(candidate.storyId.normalize("NFKC").toLowerCase())) continue;
     let maxOverlapWithUsed = 0;
     if (!degraded) {
       const candidateTokens = tokenizeNarrative(candidate.storySummary);
@@ -231,7 +238,13 @@ export function analyzeLoopNarrative(
   const analysisLatencyMs = Number((performance.now() - start).toFixed(3));
   return {
     loopKey: input.loopKey,
-    totalEntries: sortedRounds.length,
+    totalEntries: input.rounds.length,
+    comparedEntries: earlier.length,
+    timeline: sortedRounds.map(r => ({ round: r.roundNumber, interviewer: r.interviewerName,
+      story: r.storyId, fromHistory: historical.has(r) })),
+    bridge: duplicateWarnings.length && suggestedFreshStories.length
+      ? "After " + duplicateWarnings[0].storyIdA + ", show a different decision with " + suggestedFreshStories[0].storyId + "."
+      : "",
     roundsCovered,
     uniqueStoriesUsed: usedStoryIds.size,
     duplicateWarnings,
@@ -242,6 +255,17 @@ export function analyzeLoopNarrative(
     slaMet: analysisLatencyMs < F45_SLA_MS,
     degradedFallbackUsed: degraded,
   };
+}
+
+export async function earlierRounds(db: Pick<StudioContext["tx"], "prodLoopNarrativeSession">,
+  owner: { tenantId: string; actorId: string }, loopKey: string, currentId?: string) {
+  const snapshots = await db.prodLoopNarrativeSession.findMany({
+    where: { tenantId: owner.tenantId, actorId: owner.actorId, loopKey, deletedAt: null,
+      ...(currentId ? { id: { not: currentId } } : {}) },
+    orderBy: [{ updatedAt: "desc" }, { id: "desc" }], take: 51, select: { payloadJson: true },
+  });
+  const rounds = snapshots.slice(0, 50).flatMap(row => CreateLoopNarrativeSchema.parse(row.payloadJson).rounds);
+  return { rounds, limited: snapshots.length > 50 };
 }
 
 const handlers = practice<LoopNarrativeSessionRow, { readonly loopKey: string; readonly duplicateWarningCnt: number }, z.infer<typeof CreateLoopNarrativeSchema>>({
@@ -256,7 +280,10 @@ const handlers = practice<LoopNarrativeSessionRow, { readonly loopKey: string; r
     where: { ...scope, deletedAt: null, ...(before ? { id: { lt: before } } : {}) },
     orderBy: { id: "desc" }, take,
   }),
-  project(input, degraded, previous) {
+  async project(input, degraded, previous) {
+    const context = studioContext.getStore();
+    const saved = context ? await earlierRounds(context.tx, context, input.loopKey, previous?.id)
+      : { rounds: [], limited: false };
     const prior = previous?.resultJson as LoopNarrativeAnalysisResult | undefined;
     const history = prior && previous ? [...(prior.history ?? []), {
       version: previous.version,
@@ -264,7 +291,7 @@ const handlers = practice<LoopNarrativeSessionRow, { readonly loopKey: string; r
       reusedMetrics: prior.reusedMetrics.length,
       reason: (previous.payloadJson as CreateLoopNarrativeInput).reuseReason ?? "",
     }].slice(-25) : [];
-    const result = { ...analyzeLoopNarrative(input, degraded), history };
+    const result = { ...analyzeLoopNarrative(input, degraded, saved.rounds), limitedHistory: saved.limited, history };
     const status = degraded
       ? "DEGRADED_FALLBACK"
       : result.duplicateWarningCnt > 0
