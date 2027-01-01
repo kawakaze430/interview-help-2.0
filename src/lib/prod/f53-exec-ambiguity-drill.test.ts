@@ -399,3 +399,30 @@ it("does not reward duplicate questions or ask an answered probe again", () => {
   expect(next.evidence.alternatives[0]).toContain("cost");
   expect(next.rubricVersion).toBe("exec-1");
 });
+
+it("branches on the last decision and rejects invented or repeated turns", async () => {
+  const { CreateExecAmbiguityDrillSchema } = await import("./f53-exec-ambiguity-drill");
+  const first = evaluateExecAmbiguityDrill(STRONG_PAYLOAD, false, 1);
+  const initial = { probe: first.followUpProbes[0], answer: "I will run an experiment for two weeks." };
+  const revised = { ...STRONG_PAYLOAD, turns: [initial] };
+  const result = evaluateExecAmbiguityDrill(revised, false, 1);
+  expect(result.phase).toBe("DEFEND");
+  expect(result.followUpProbes[0]).toContain("experiment");
+  expect(result.followUpProbes[0]).toContain("dependent systems");
+  expect(CreateExecAmbiguityDrillSchema.safeParse(revised).success).toBe(true);
+  expect(CreateExecAmbiguityDrillSchema.safeParse({ ...revised, turns: [initial, initial] }).success).toBe(false);
+  expect(CreateExecAmbiguityDrillSchema.safeParse({ ...revised, turns: [{ ...initial, probe: "What about me?" }] }).success).toBe(false);
+  expect(result.rubricChecksumSha256).not.toBe(first.rubricChecksumSha256);
+});
+
+it("finishes a six-turn interview without offering a seventh probe", () => {
+  const turns: { probe: string; answer: string }[] = [];
+  for (let i = 0; i < 6; i++) {
+    const state = evaluateExecAmbiguityDrill({ ...STRONG_PAYLOAD, turns }, false, 0);
+    expect(state.followUpProbes.length).toBeGreaterThan(0);
+    turns.push({ probe: state.followUpProbes[0], answer: "Reduce the budget by " + (i + 1) + " percent." });
+  }
+  expect(evaluateExecAmbiguityDrill({ ...STRONG_PAYLOAD, turns }, false, 0)).toMatchObject({
+    phase: "REVIEW", completedTurns: 6, followUpProbes: [],
+  });
+});
