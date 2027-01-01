@@ -159,3 +159,20 @@ describe("ProdStudioClient interactive CRUD UI", () => {
     expect(send.mock.calls[2]).toEqual(send.mock.calls[1]);
   });
 });
+
+it("offers only installed tools and never attempts a sample create or a missing API", async () => {
+  const { StudioDirectory } = await import("./studio-directory");
+  const { BATCH01_TABS } = await import("./prod-studio-client");
+  const api = vi.fn();
+  vi.stubGlobal("fetch", api);
+  const user = userEvent.setup();
+  render(<StudioDirectory />);
+  const pages = BATCH01_TABS.flatMap(t => t.page ? [t.page] : []);
+  expect(screen.getAllByRole("link").map(a => a.getAttribute("href"))).toEqual(pages);
+  await user.type(screen.getByRole("searchbox"), "no matching exercise");
+  expect(screen.queryAllByRole("link")).toHaveLength(0);
+  await user.click(screen.getByText("Clear search"));
+  await user.type(screen.getByRole("searchbox"), "F45");
+  expect(screen.getByRole("link")).toHaveAttribute("href", "/prod-studio/loop-narrative");
+  expect(api).not.toHaveBeenCalled();
+});

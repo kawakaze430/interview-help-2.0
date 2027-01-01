@@ -258,3 +258,15 @@ it("forwards a proxied App Router request without passing its receiver to Undici
   expect(result.status).toBe(201);
   expect(await db.prodUsageLedger.count()).toBe(1);
 });
+
+it("rejects a future cursor and drains multiple pages of committed changes in order", async () => {
+  const resourceId = "paginated";
+  const records = await db.$transaction(Array.from({ length: 53 }, (_, i) =>
+    db.prodStudioChange.create({ data: { ...scope, resourceId, actorId: principal.actorId, action: i === 52 ? "DELETE" : "PATCH" } })));
+  const open = (cursor: number) => runStudioRequest(new NextRequest(url + "/paginated/stream", {
+    headers: { "Last-Event-ID": String(cursor) },
+  }), { ...path, resourceId, stream: true }, async () => createSseResponse([]), db, verify, new ChangeFeed(testDatabaseUrl()));
+  expect((await open(records[52].seq + 1)).status).toBe(400);
+  const body = await (await open(records[0].seq)).text();
+  expect(Array.from(body.matchAll(/^id: (\d+)$/gm), m => Number(m[1]))).toEqual(records.slice(1).map(r => r.seq));
+}, 15000);
