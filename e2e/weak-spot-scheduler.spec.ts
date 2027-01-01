@@ -24,3 +24,34 @@ test("a low mark restarts the interval and the next attempt retains its history"
   await button("Archive").click();
   await expect(page.getByText("Archived.", { exact: true })).toBeVisible();
 });
+
+test("import a graded case and export both review days", async ({ page }) => {
+  await page.goto("/prod-studio");
+  const setup = page.getByRole("button", { name: "Create workspace" });
+  const link = page.locator('a[href="/prod-studio/domain-case-study"]');
+  await expect(setup.or(link)).toBeVisible();
+  if (await setup.isVisible()) await setup.click();
+  await link.click();
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await expect(button("New entry")).toBeEnabled();
+  await page.getByLabel("Case pack").selectOption("PM_PRODUCT_SENSE");
+  await button("Start timer").click();
+  await page.getByLabel("Your recommendation").fill("I need more time to decide.");
+  await button("Grade attempt").click();
+  await expect(page.getByRole("region", { name: "Saved results" })).toBeVisible();
+  await page.goto("/prod-studio/weak-spot-scheduler");
+  await expect(button("New entry")).toBeEnabled();
+  await page.getByRole("button", { name: /Add case · Marketplace Checkout/ }).click();
+  await expect(page.getByLabel("Topic", { exact: true })).toHaveValue("Marketplace Checkout Drop-Off Recovery");
+  await page.getByLabel("Interview time").fill("2035-05-07T14:00");
+  await button("Add topic").click();
+  await page.getByLabel("Topic", { exact: true }).last().fill("Metrics");
+  await page.getByLabel("Defer until (optional)").last().fill("2035-05-05T10:00");
+  await button("Schedule reviews").click();
+  await expect(page.getByText("In your next practice set", { exact: true })).toHaveCount(1);
+  const reminder = await page.getByText("Download review reminders").getAttribute("href");
+  expect(decodeURIComponent(reminder!).split("BEGIN:VEVENT")).toHaveLength(3);
+  page.once("dialog", d => d.accept());
+  await button("Archive").click();
+  await expect(page.getByText("Archived.", { exact: true })).toBeVisible();
+});
