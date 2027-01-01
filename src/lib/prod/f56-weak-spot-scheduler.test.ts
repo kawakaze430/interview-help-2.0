@@ -440,3 +440,40 @@ it("does not move an urgent review before the current time or an explicit deferr
   expect(deferred.scheduledDrills[0].nextReviewAt).toBe(snoozeUntil);
   expect(CreateWeakSpotScheduleSchema.safeParse({ ...draft, drills: [{ ...drill, reviewedAt: interviewDateIso }] }).success).toBe(false);
 });
+
+it("allocates separate local days without overlaps, exceeding ten minutes, or undoing a deferral", () => {
+  const now = Date.parse("2035-03-01T10:00:00Z");
+  const drill = { ...VALID_PAYLOAD.drills[0], estimatedMinutes: 5 };
+  const plan = computeWeakSpotSchedule({
+    interviewDateIso: "2035-03-06T10:00:00Z", timeZone: "UTC", simulateDegraded: false,
+    drills: [{ ...drill, conceptId: "a" }, { ...drill, conceptId: "b" }, { ...drill, conceptId: "c" },
+      { ...drill, conceptId: "d", scorePct: 5, snoozeUntil: "2035-03-05T15:00:00Z" }],
+  }, false, now);
+  expect(plan.dailyMicroDrillQueue.drills.map(d => d.conceptId)).toEqual(["a", "b"]);
+  expect(plan.reviewDays?.map(d => d.totalMinutes)).toEqual([10, 5, 5]);
+  expect(plan.reviewDays?.flatMap(d => d.drills.map(t => t.nextReviewAt))).toEqual([
+    "2035-03-02T10:00:00.000Z", "2035-03-02T10:05:00.000Z",
+    "2035-03-03T10:00:00.000Z", "2035-03-05T15:00:00.000Z",
+  ]);
+  expect(plan.unscheduledIds).toEqual([]);
+});
+
+it("does not invent a review slot when the drill cannot finish before the interview", () => {
+  const drill = { ...VALID_PAYLOAD.drills[0], estimatedMinutes: 10 };
+  const result = computeWeakSpotSchedule({ ...VALID_PAYLOAD, drills: [drill] }, false, Date.parse(VALID_PAYLOAD.interviewDateIso) - 300000);
+  expect(result.reviewDays).toEqual([]);
+  expect(result.unscheduledIds).toEqual([drill.conceptId]);
+  expect(result.dailyMicroDrillQueue.drills).toEqual([]);
+});
+
+it("deduplicates the latest valid score and clears recovered cases at the threshold", async () => {
+  const { missedCases } = await import("./f56-case-reviews");
+  const updatedAt = new Date("2035-02-20T14:00:00Z");
+  const row = (caseId: string, rubricScorePct: number) => ({
+    updatedAt, resultJson: { selectedCase: { caseId, title: "Practice" }, rubricScorePct, privateText: "not copied" },
+  });
+  const topics = missedCases([{ updatedAt, resultJson: null }, row("a", 70), row("b", 69), row("b", 40), row("a", 20)]);
+  expect(topics).toHaveLength(1);
+  expect(topics[0]).toMatchObject({ conceptId: "case:b", scorePct: 69, reviewedAt: updatedAt.toISOString() });
+  expect(JSON.stringify(topics)).not.toContain("not copied");
+});

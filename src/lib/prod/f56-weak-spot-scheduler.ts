@@ -69,6 +69,8 @@ export interface WeakSpotScheduleResult {
   readonly autoRequeuedCount: number;
   readonly averageScorePct: number;
   readonly scheduledDrills: readonly ScheduledDrillItem[];
+  readonly reviewDays?: readonly DailyMicroDrillQueue[];
+  readonly unscheduledIds?: readonly string[];
   readonly dailyMicroDrillQueue: DailyMicroDrillQueue;
   readonly scheduleSnapshotSha256: string;
   readonly degradedFallbackUsed: boolean;
@@ -164,14 +166,44 @@ export function computeWeakSpotSchedule(
     return a.conceptId.localeCompare(b.conceptId);
   });
 
-  const queueDrills: ScheduledDrillItem[] = [];
-  let totalMinutes = 0;
-  for (const item of prioritized) {
-    if (totalMinutes + item.estimatedMinutes <= F56_DAILY_QUEUE_BUDGET_MINUTES) {
-      queueDrills.push(item);
-      totalMinutes += item.estimatedMinutes;
+  // Place each review at or after its due time. Carry overflow to the
+  // next local day, never through a deferral or past the interview.
+  const zone = input.timeZone ?? "UTC";
+  const day = (ms: number) => isoInZone(new Date(ms), zone).slice(0, 10);
+  const budgetMinutes = F56_DAILY_QUEUE_BUDGET_MINUTES;
+  const days = new Map<string, { drills: ScheduledDrillItem[]; totalMinutes: number; end: number }>();
+  const unscheduledIds: string[] = [];
+  const byDue = [...prioritized].sort((a, b) => a.nextReviewAt.localeCompare(b.nextReviewAt));
+  for (const item of byDue) {
+    const earliest = Math.max(baseMs, Date.parse(item.nextReviewAt));
+    let placed = false;
+    let start = earliest;
+    for (let offset = 0; offset <= scheduledDrills.length; offset++) {
+      // Use the same local practice time on subsequent days unless
+      // the first slot straddles midnight. Then use the morning.
+      if (offset > 0) {
+        const sameTime = practiceDay(start, 1, zone);
+        start = day(start) !== day(start + item.estimatedMinutes * 60000 - 1)
+          ? start + 9 * HOUR_MS : sameTime;
+      }
+      if (start >= interviewMs) break;
+      const date = day(start);
+      const bucket = days.get(date) ?? { drills: [], totalMinutes: 0, end: start };
+      const at = Math.max(start, bucket.end);
+      const end = at + item.estimatedMinutes * 60000;
+      if (end > interviewMs) break;
+      if (bucket.totalMinutes + item.estimatedMinutes > budgetMinutes || day(end - 1) !== date) continue;
+      bucket.drills.push({ ...item, nextReviewAt: new Date(at).toISOString() });
+      bucket.totalMinutes += item.estimatedMinutes;
+      bucket.end = end;
+      days.set(date, bucket);
+      placed = true;
+      break;
     }
+    if (!placed) unscheduledIds.push(item.conceptId);
   }
+  const reviewDays = [...days.entries()].sort(([a], [b]) => a.localeCompare(b))
+    .map(([, { drills, totalMinutes }]) => ({ budgetMinutes, drills, totalMinutes }));
 
   const autoRequeuedCount = prioritized.filter((d) => d.autoRequeued).length;
   const totalDrillsCount = prioritized.length;
@@ -179,7 +211,7 @@ export function computeWeakSpotSchedule(
     prioritized.reduce((sum, d) => sum + d.scorePct, 0) / totalDrillsCount,
   );
 
-  const scheduleSnapshotSha256 = sha256Hex(JSON.stringify([input.interviewDateIso, input.timeZone, prioritized]));
+  const scheduleSnapshotSha256 = sha256Hex(JSON.stringify([input.interviewDateIso, input.timeZone, prioritized, reviewDays]));
 
   return {
     interviewDateIso: input.interviewDateIso,
@@ -187,11 +219,8 @@ export function computeWeakSpotSchedule(
     autoRequeuedCount,
     averageScorePct,
     scheduledDrills: prioritized,
-    dailyMicroDrillQueue: {
-      budgetMinutes: F56_DAILY_QUEUE_BUDGET_MINUTES,
-      totalMinutes,
-      drills: queueDrills,
-    },
+    reviewDays, unscheduledIds,
+    dailyMicroDrillQueue: reviewDays[0] ?? { budgetMinutes, totalMinutes: 0, drills: [] },
     scheduleSnapshotSha256,
     degradedFallbackUsed: degraded,
   };

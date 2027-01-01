@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import Workspace from "./page";
+import Workspace from "./workspace";
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
