@@ -389,3 +389,27 @@ it("requires USD amounts and avoids asking to close a zero gap", async () => {
   expect(result.scenarios[0].candidateCounterScript).toContain("meets my target");
   expect(result.scenarios[2].recruiterObjection).toContain("24 hours");
 });
+
+describe("negotiation turns", () => {
+  it("replays the trade-offs without exceeding the budget or extending twice", async () => {
+    const { negotiate } = await import("./f54-comp-negotiation");
+    const ask = { askUsd: 420000, message: "Can we adjust the terms?" };
+    const session = negotiate({ ...VALID_PAYLOAD, exchanges: [
+      { ...ask, scenario: "band_cap" }, { ...ask, scenario: "competing_offer_proof" },
+      { ...ask, scenario: "sign_on_bridge" }, { ...ask, scenario: "equity_refresh_promise" },
+      { ...ask, scenario: "exploding_deadline" }, { ...ask, scenario: "exploding_deadline" },
+    ], decision: "ACCEPTED" });
+    expect(session.history.map(t => t.revisedUsd)).toEqual([374400, 390000, 396000, 396000, 396000, 396000]);
+    expect(session).toMatchObject({ offerUsd: 396000, hours: 120, outcome: "ACCEPTED" });
+    expect(negotiate({ ...VALID_PAYLOAD, exchanges: [{ ...ask, scenario: "equity_refresh_promise" }] }).offerUsd).toBe(383400);
+  });
+
+  it("rejects unsupported claims, excessive rounds and decisions below the floor", async () => {
+    const { CreateCompNegotiationSchema: schema } = await import("./f54-comp-negotiation");
+    const turn = { scenario: "competing_offer_proof", askUsd: 400000, message: "Match my competing offer?" };
+    for (const patch of [
+      { decision: "ACCEPTED", floorUsd: 400000 }, { exchanges: [turn], competingOfferUsd: 0 },
+      { exchanges: [turn], floorUsd: 410000 }, { exchanges: Array(11).fill(turn) },
+    ]) expect(schema.safeParse({ ...VALID_PAYLOAD, ...patch }).success).toBe(false);
+  });
+});

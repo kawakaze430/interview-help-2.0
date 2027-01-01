@@ -1,3 +1,4 @@
+import { describe } from "vitest";
 import { exercisePractice } from "@/test/practice";
 import { handleF54List, handleF54Create, handleF54Patch, handleF54Get, handleF54Delete } from "./f54-comp-negotiation";
 
@@ -19,4 +20,14 @@ exercisePractice(["/api/v2/interview_help_2_0/offer-comp-negotiation-roleplay", 
   get: handleF54Get,
   patch: handleF54Patch,
   archive: handleF54Delete,
+});
+
+describe("revised recruiter offer", () => {
+  exercisePractice(["/api/v2/interview_help_2_0/offer-comp-negotiation-roleplay", "/api/v2/prod/comp-negotiation"], { ...VALID_PAYLOAD, exchanges: [{ scenario: "sign_on_bridge", askUsd: 390000, message: "Can we use a signing payment?" }] }, {
+  list: handleF54List,
+  create: handleF54Create,
+  get: handleF54Get,
+  patch: handleF54Patch,
+  archive: handleF54Delete,
+});
 });
